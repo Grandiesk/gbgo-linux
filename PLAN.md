@@ -31,3 +31,21 @@ LightDM으로 로그인해 Xfce를 사용하는 경량 데스크톱을 제공한
 ## Phase 4 — LTE
 
 유효한 USIM으로 이동통신망 등록과 데이터 연결을 확인한다. Wi-Fi를 끈 상태에서 LTE로 통신하고 연결이 끊긴 뒤 다시 접속할 수 있는지 검증한다.
+
+## 확인된 문제와 보류한 일
+
+이 작업은 리눅스 커널에 제출하지 않고 이 저장소에서만 유지한다. 가져다 쓰기 전에 아래 문제를 먼저 확인하기 바란다. 아직 고치지 않은 것들이다.
+
+- **USB QMP PHY 전원**: [기본 DTS](dts/sc7180-samsung-galaxy-book-go-lte.dts)의 `vdda-phy`와 `vdda-pll`이 상류 sc7180 보드와 반대로 연결돼 있다. 실기 확인과 함께 고칠 예정이다.
+- **화면 GPIO**: 화면은 나오지만, 브리지에 쓰는 GPIO 19·22·51은 이 기기의 DSDT에서 USB-C 입력이고 20은 오디오 소유다. 올바른 핀은 아직 모른다. 패널 전원으로 적은 GPIO 72도 백라이트용일 가능성이 있다.
+- **USB-C PD 시험용 DTS**: [시험용 DTS](dts/sc7180-samsung-galaxy-book-go-lte-usbc-test.dts)는 SuperSpeed 스위치를 PD 컨트롤러 두 개 가운데 다른 쪽에 연결했을 가능성이 높다. 좌우 포트 이름도 바뀌었을 수 있다. 포트에 직접 꽂아 확인한 뒤 고친다.
+- **실기 시험**: 실기 기록은 `clk_ignore_unused pd_ignore_unused`를 켠 Debian `7.3.4`에서 나온 것이다. 두 인자 없이 부팅되는지, 상류 커널에서 동작하는지, 인터커넥트 `get_bw` 우회가 필요한지는 확인하지 않았다. 기기를 직접 만질 수 있을 때 다시 시험한다.
+
+## 보드 DTS의 출처
+
+- 레귤레이터와 USB PHY 설정: 상류 `sc7180-acer-aspire1.dts`
+- UFS, microSD, 키보드, 터치패드 노드: [hexdump0815의 Galaxy Book Go 초안](https://github.com/hexdump0815/linux-mainline-qcom-kernel/blob/main/misc.qc7/misc/sc7180-samsung-galaxy-book-go.draft)
+- 키보드 인터럽트와 덮개 스위치: [xbill9의 linux-arm-adventures](https://github.com/xbill9/linux-arm-adventures)
+- LTE용 예약 메모리 주소: 이 기기의 펌웨어 헤더를 분석한 값
+
+사용 조건은 [README의 라이선스 항목](README.md#개발-이력과-라이선스)을 따른다.

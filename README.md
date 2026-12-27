@@ -41,8 +41,12 @@ sh scripts/test.sh
 
 [단계별 개발 계획](PLAN.md)에 USB·ESP 복구와 빌드 안전, 실기 기본 동작, 개인용 원격 접속 클라이언트, 일반 사용자용 로컬 데스크톱, LTE 순으로 목표를 정리했다.
 
+리눅스 커널에는 제출하지 않고 이 저장소에서 유지한다. 확인된 문제와 보류한 일은 [따로 정리](PLAN.md#확인된-문제와-보류한-일)했다.
+
 ## 개발 이력과 라이선스
 
 최초 베이스는 Opus 5.5로 만들었으며, 이후 Neon과 Argon이 작업했다.
 
-보드 DTS는 hexdump0815의 초안과 xbill9의 linux-arm-adventures 작업을 바탕으로 한다. DTS의 [BSD-3-Clause](LICENSES/BSD-3-Clause.txt)와 드라이버 C 소스의 [GPL-2.0-only](LICENSES/GPL-2.0-only.txt) 표기를 유지했다. 별도 표시가 없는 파일에는 새 라이선스를 부여하지 않았다.
+보드 DTS는 hexdump0815의 초안과 xbill9의 linux-arm-adventures 작업을 바탕으로 한다. 레귤레이터와 USB PHY 구성은 상류의 Acer Aspire 1 DTS(`sc7180-acer-aspire1.dts`)에서 이어진 것이다. DTS의 [BSD-3-Clause](LICENSES/BSD-3-Clause.txt)와 드라이버 C 소스의 [GPL-2.0-only](LICENSES/GPL-2.0-only.txt) 표기를 유지했다. 별도 표시가 없는 파일에는 새 라이선스를 부여하지 않았다.
+
+라이선스가 표시된 파일은 누구나 그 조건에 따라 가져다 쓰거나 고쳐서 상류 커널에 제출해도 된다. 표시가 없는 파일은 여기에 포함되지 않는다.
