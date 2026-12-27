@@ -1,44 +1,53 @@
 ﻿# 검토용 예시. 임시 폴더와 모의 명령으로만 시험했고 실제 장치에서는 확인하지 않았다. ESP 와 부팅 항목이 바뀐다.
-# 노트북(Windows)에서 관리자로 실행: 내장 ESP 의 \gbgo\ 와 부팅 항목 경로를 교체 전 백업으로 되돌린다. Linux 는 필요 없다.
-# 어느 상태에서 실행해도 되고, 도중에 끊기면 다시 실행하면 된다. 백업은 읽기만 한다.
+# 노트북(Windows)에서 관리자로 실행: 내장 ESP 의 \gbgo\ 와 부팅 항목 경로를 백업으로 되돌린다. Linux 는 필요 없다.
+# 어느 상태에서 실행해도 되고, 도중에 끊기면 다시 실행하면 된다. 기존 백업은 읽기만 한다.
+# 지금 ESP 의 커널이 어느 백업에도 없으면 먼저 따로 보관한 뒤 되돌린다.
 #
-#   restore-esp-backup.ps1                  부팅 확인이 끝나지 않은 교체를 되돌림
-#   restore-esp-backup.ps1 -Backup <이름>    esp-backup 안의 백업을 지정 (부팅 확인이 끝난 것도 가능)
-#   -BootOnce                               되돌린 뒤 다음 1회를 Linux 로 부팅
+#   restore-esp-backup.ps1                  현재 복구 지점(부팅 확인이 끝나지 않은 교체의 시작 상태)으로 되돌림
+#   restore-esp-backup.ps1 -Backup <이름>    esp-backup 안의 다른 백업을 지정
+#   -BootOnce                               되돌린 쌍이 온전할 때만 다음 1회를 Linux 로 부팅
 param([string]$Backup, [switch]$BootOnce)
 . "$PSScriptRoot\esp-common.ps1"
 
-# 1) 백업 해시 확인. 여기서 실패하면 ESP 를 건드리지 않는다.
-if ($Backup) {
-    if ($Backup -notmatch '^[0-9-]+$') { throw "백업 이름 형식 오류: $Backup" }
-    $dir = "$BackupRoot\$Backup"
-} else {
-    $dir = Get-PendingBackup
-    if (-not $dir) { throw "되돌릴 교체가 없음. ESP 교체는 백업이 완성된 뒤에만 시작한다. 확인이 끝난 백업을 쓰려면 -Backup 으로 지정할 것 ($BackupRoot)" }
-}
-$sums = Test-Backup $dir
-$path = (Get-Content -LiteralPath "$dir\entry.txt" -Raw).Trim()
-$files = [ordered]@{}
-# 부팅 메뉴를 여는 파일(쌍 기록, 예전 배치의 grub.cfg)은 커널과 initrd 뒤에 쓴다
-foreach ($p in ($sums.Keys | Where-Object { $_ -match '^gbgo\\' } | ForEach-Object { $_.Substring(5) } | Sort-Object { $_ -match '^(pair[^\\]*\.env|grub\.cfg)$' }, { $_ })) { $files[$p] = $sums["gbgo\$p"] }
-"백업 검증 OK: $dir (파일 $($files.Count)개)"
-
-$kver = ''
-if ($files.Contains('pair.env') -and [IO.File]::ReadAllText("$dir\gbgo\pair.env") -cmatch '(?m)^gbgo_kver=(\S+)$') { $kver = $Matches[1] }
-elseif ($files.Contains('kernel-version.txt')) { $kver = (Get-Content -LiteralPath "$dir\gbgo\kernel-version.txt" -Raw).Trim() }
-if ($files.Count) {
-    # Windows 는 USB 의 ext4 루트를 읽지 못해 여기서 직접 확인할 수 없다.
-    if (-not $kver) { $kver = '(버전 기록 없음)' }
-    Write-Warning "되돌릴 커널은 $kver 이다. USB 루트에 /lib/modules/$kver 가 없으면 이 커널로는 부팅되지 않는다. 그 뒤 USB 를 다시 기록했거나 옛 커널 패키지를 지웠다면 옛 USB 이미지도 함께 되돌려야 한다."
-}
-
 Use-Esp {
+    # 1) 백업 해시와 ESP 확인. 여기서 실패하면 ESP 를 건드리지 않는다.
+    if ($Backup) {
+        if ($Backup -notmatch '^[0-9-]+$') { throw "백업 이름 형식 오류: $Backup" }
+        $dir = "$BackupRoot\$Backup"
+        [void](Test-Backup $dir)
+        $b = Read-Info $dir
+        if ($b.esp -ne $EspId) { throw "다른 ESP $($b.esp) 의 백업임 (지금 $EspId)" }
+    } else {
+        $b = Get-RecoveryPoint
+        $others = @(Get-Backups | Where-Object { $_.esp -eq $EspId -and -not ($b -and $_.Name -eq $b.Name) } | ForEach-Object { Format-Backup $_ })
+        if (-not $b) { throw "현재 복구 지점이 없음. 다른 백업을 쓰려면 -Backup 으로 지정할 것 ($BackupRoot)`n$($others -join "`n")" }
+        if ($others) { "다른 백업 (-Backup 으로 지정):"; $others }
+        $dir = $b.Dir
+    }
+    if ($b.state -eq 'damaged') { Write-Warning '이 백업은 온전하지 않은 ESP 를 보관한 것이다. 되돌려도 Linux 로 부팅하지 못할 수 있다.' }
+    if ($BootOnce -and $b.state -ne 'linux') { throw '백업에 온전한 Linux 가 없어 1회 부팅을 걸 수 없음. ESP 는 그대로 둠' }
+    $sums = Test-Backup $dir
+    $path = $b.path
+    $files = [ordered]@{}
+    # 부팅 메뉴를 여는 파일(쌍 기록, 예전 배치의 grub.cfg)은 커널과 initrd 뒤에 쓴다
+    foreach ($p in ($sums.Keys | Where-Object { $_ -match '^gbgo\\' } | ForEach-Object { $_.Substring(5) } | Sort-Object { $_ -match '^(pair[^\\]*\.env|grub\.cfg)$' }, { $_ })) { $files[$p] = $sums["gbgo\$p"] }
+    "백업 검증 OK: $(Format-Backup $b), 파일 $($files.Count)개"
+
+    $kver = $b.kver
+    if ($files.Count) {
+        # Windows 는 USB 의 ext4 루트를 읽지 못해 여기서 직접 확인할 수 없다.
+        if (-not $kver) { $kver = '(버전 기록 없음)' }
+        Write-Warning "되돌릴 커널은 $kver 이다. USB 루트에 /lib/modules/$kver 가 없으면 이 커널로는 부팅되지 않는다. 그 뒤 USB 를 다시 기록했거나 옛 커널 패키지를 지웠다면 옛 USB 이미지도 함께 되돌려야 한다."
+    }
+
     $bad = @($files.Keys | Where-Object { -not (Test-File "$G\$_" $files[$_]) })
     $extra = @(Get-Files $G | Where-Object { ($_ -match $known -or $_ -eq 'grubenv') -and -not $files.Contains($_) })
     $entry = Get-BootEntry
     if ($bad -or $extra) {
-        # 2) 공간 계산 -> 1회 부팅 해제 -> 기록 무효화 -> 백업에 없거나 깨진 파일 삭제 -> 복사와 확인
+        # 2) 지금 커널 보관 -> 공간 계산 -> 1회 부팅 해제 -> 기록 무효화 -> 백업에 없거나 깨진 파일 삭제 -> 복사와 확인
         $remove = @($extra) + @($bad | Where-Object { Test-Path -LiteralPath "$G\$_" })
+        Protect-Current $entry $remove
+        Assert-SameEsp
         $need = [long]0
         foreach ($p in $bad) { $need += Get-Size "$dir\gbgo\$p" }
         Assert-Space $need $remove 0
@@ -52,9 +61,10 @@ Use-Esp {
     if ($path) { Set-BootPath $path }
     elseif ($entry.Id) { Clear-BootOnce; '교체 전에는 Linux 부팅 항목이 없었다. 남은 항목은 기본 부팅 순서에 영향을 주지 않는다.' }
     'ESP 를 백업 상태로 되돌림'
-}
-if ($BootOnce) {
-    if (-not $path -or -not $files.Count) { throw '백업에 부팅할 Linux 가 없음' }
-    Set-BootOnce
-    "다음 1회 부팅: $path"
+    if ($BootOnce) {
+        # 되돌린 결과를 다시 확인한 뒤에만 건다
+        if ((Get-EspState (Get-BootEntry)).State -ne 'linux') { throw '되돌린 쌍이 온전하지 않아 1회 부팅을 걸지 않음' }
+        Set-BootOnce
+        "다음 1회 부팅: $path"
+    }
 }

@@ -24,12 +24,36 @@ MUTANTS = [
     ('GRUB initrd 존재 확인 생략', GRUB, ' -a -s "/gbgo/${gbgo_initrd}"', '', 'esp', 'initrd'),
     ('mmdebstrap 종료 코드 무시', LB + '10-rootfs.sh.example', '|| rc=$?', '|| true', 'build', 'test_mmdebstrap_failure_with_plausible_root'),
     ('백업 해시 확인 생략', COMMON, '    $sums = Read-Sums $dir\n    if (-not $sums[', '''    $sums = @{}; foreach ($l in Get-Content "$dir\\SHA256SUMS") { $sums[($l.Substring(68) -replace '/', '\\')] = $l.Substring(0, 64) }\n    if (-not $sums[''', 'setup-cases', '손상된 백업(initrd)'),
-    ('확인 전 백업을 새로 만듦', SETUP, '        $backup = Get-PendingBackup\n', '        $backup = $null\n', 'setup-cases', '백업을 그대로 둠'),
-    ('백업 없이 교체', SETUP, '$backup = New-Backup $entry;', '$backup = "none";', 'setup-stop-one', '에서 복구'),
+    ('확인 전 백업을 새로 만듦', SETUP, '        $back = Get-RecoveryPoint\n', '        $back = $null\n', 'setup-cases', '두 번 교체한 뒤에도 처음 상태로 복구'),
+    ('백업 없이 교체', SETUP, "{ New-Backup $entry 'recovery' }", '{ }', 'setup-stop-one', '에서 복구'),
     ('교체 중 1회 부팅을 남겨 둠', SETUP, '            Clear-BootOnce\n', '', 'setup-stop-one', 'GRUB 메뉴'),
     ('복구 때 부팅 경로를 되돌리지 않음', RESTORE, 'if ($path) { Set-BootPath $path }', 'if ($path) { }', 'setup-restore-one-end', '부팅 경로가 다름'),
     ('훅 실패가 apt 로 전달됨', SYNC, '    rc=0\n', '', 'esp', 'test_problems_fail_directly_but_not_in_hook'),
     ('autoremove 보호 생략', HOLD, '\n  hold) apt-mark manual $pkgs >/dev/null; ', '\n  hold) ', 'build', 'test_hold'),
+    # ESP 확인
+    ('S: 의 볼륨 확인 생략', COMMON, 'if (@($p[0].AccessPaths) -notcontains $v) {', 'if ($false) {', 'setup-guard', '다른 볼륨이면 거부'),
+    ('시스템 파티션 확인 생략', COMMON, ' -and $_.IsSystem })', ' })', 'setup-guard', '교체'),
+    ('GPT 종류 확인 생략', COMMON, '"$($_.GptType)" -eq $espType -and ', '', 'setup-guard', 'GPT 종류'),
+    ('시스템 디스크 확인 생략', COMMON, 'if (-not (Get-Disk -Number $p[0].DiskNumber).IsSystem) {', 'if ($false) {', 'setup-guard', '시스템 디스크가 아님'),
+    ('Windows ESP 확인 생략', COMMON, 'if (-not (Test-Path "$letter\\EFI\\Microsoft\\Boot\\bootmgfw.efi")) {', 'if ($false) {', 'setup-guard', 'bootmgfw.efi'),
+    ('바꾸기 직전 ESP 재확인 생략', SETUP, '        Assert-SameEsp\n', '', 'setup-guard', '백업 도중 볼륨이 바뀌면'),
+    ('백업의 ESP ID 대조 생략', COMMON, 'if ($p[0].esp -ne $EspId) {', 'if ($false) {', 'setup-guard', '백업의 ESP 와 다르면'),
+    # 지금 커널 보호와 백업
+    ('교체 전 지금 커널 보관 생략', SETUP, '        if ($espOld) { Protect-Current $entry $remove }\n', '', 'setup-guard', '처음 설치 뒤 확인 없이 교체'),
+    ('복구 전 지금 커널 보관 생략', RESTORE, '        Protect-Current $entry $remove\n', '', 'setup-guard', '그 상태에서 복구'),
+    ('백업과 ESP 내용 재대조 생략', COMMON, '''    foreach ($p in $esp) { if (-not (Test-File "$G\\$p" $sums["gbgo\\$p"])) { throw "백업이 ESP 와 다름: $p" } }\n''', '', 'setup-guard', '백업 중 ESP 변경(change)'),
+    ('백업과 ESP 파일 수 대조 생략', COMMON, 'if ($sums.Count -ne $lines.Count -or $esp.Count -ne $lines.Count - 1) {', 'if ($false) {', 'setup-guard', '백업 중 ESP 변경(remove)'),
+    ('백업 폴더가 ESP 안인지 확인 생략', COMMON, 'if ((Get-VolumePath (Split-Path $BackupRoot -Qualifier)) -eq (Get-VolumePath $letter)) {', 'if ($false) {', 'setup-guard', '백업 폴더가 ESP 안이면'),
+    ('Windows 드라이브 공간 확인 생략', COMMON, 'if ($free -lt $need) {', 'if ($false) {', 'setup-guard', 'Windows 드라이브 1바이트'),
+    ('손상된 ESP 를 복구 지점으로 취급', COMMON, "    if ($now.State -eq 'damaged') {", "    if ($now.State -eq 'damaged') { $now.State = 'linux' }\n    if ($false) {", 'setup-guard', '손상된 ESP 는 표시'),
+    ('손상된 백업에 1회 부팅', RESTORE, "if ($BootOnce -and $b.state -ne 'linux') {", 'if ($false) {', 'setup-guard', '손상된 백업에는 1회 부팅'),
+    ('SHA256SUMS 경로 이탈 확인 생략', COMMON, '''if ($p -match '(^|\\\\)\\.\\.(\\\\|$)|^\\\\|:') {''', 'if ($false) {', 'setup-guard', '경로 이탈'),
+    ('-BootOnly 부트로더 확인 생략', SETUP, 'if (-not (Test-EspLoader $e.Path)) {', 'if ($false) {', 'setup-guard', '부트로더가 없으면'),
+    ('-ConfirmBoot 쌍 확인 생략', SETUP, "if (-not $r.Ok) { throw 'ESP 의 커널·initrd 쌍이 온전하지 않음' }", '', 'setup-guard', '깨진 쌍은'),
+    # Flush 는 호출 여부만 본다
+    ('Flush 호출 삭제', COMMON, '$fs.Flush($true)', '', 'setup-guard', 'Flush 호출이 없음'),
+    ('복사 뒤 Flush 생략', COMMON, '    Write-Flushed $to\n', '', 'setup-guard', 'Flush 누락'),
+    ('기록 뒤 Flush 생략', COMMON, '    Write-Flushed $path\n', '', 'setup-guard', 'Flush 누락'),
 ]
 
 
@@ -46,7 +70,7 @@ def run(m):
         p = subprocess.run(['sh', 'scripts/test.sh'], cwd=t, env={**os.environ, 'GBGO_TEST_ONLY': job, 'GBGO_TEST_STRICT': '1'},
                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=300)
         out = p.stdout.decode('utf-8', 'replace')
-        why = next((l.strip() for l in out.splitlines() if expect in l and l.startswith('FAIL')), '')
+        why = next((l.strip() for l in out.splitlines() if expect in l and (l.startswith('FAIL') or expect.startswith('Flush 호출'))), '')
         return name, p.returncode != 0 and f'FAIL: tests: {job}' in out and bool(why), why or out[-400:]
     finally:
         assert d.name.startswith('gbgo-mutant-')
@@ -56,7 +80,7 @@ def run(m):
 if __name__ == '__main__':
     sys.stdout.reconfigure(encoding='utf-8')
     pick = [m for m in MUTANTS if len(sys.argv) < 2 or sys.argv[1] in m[0]]
-    with ThreadPoolExecutor(5) as ex:
+    with ThreadPoolExecutor(6) as ex:
         res = list(ex.map(run, pick))
     for name, ok, why in res:
         print(f'{"검출" if ok else "놓침"}  {name} — {why[:170]}')

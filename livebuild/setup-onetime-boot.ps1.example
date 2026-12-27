@@ -8,20 +8,21 @@
 #   setup-onetime-boot.ps1 -ConfirmBoot <uname -r> 새 커널로 부팅한 것을 확인했다고 표시
 #
 # 교체 도중 끊기거나 실패하면 ESP 에 부팅 가능한 Linux 가 없을 수 있다. Windows 는 그대로 부팅되며,
-# restore-esp-backup.ps1 로 교체 전 상태를 되돌리거나 이 스크립트를 다시 실행한다. 배치와 백업 규칙은 esp-common.ps1 참고.
+# restore-esp-backup.ps1 로 복구 지점을 되돌리거나 이 스크립트를 다시 실행한다. 배치와 백업 규칙은 esp-common.ps1 참고.
 param([switch]$Reboot, [switch]$BootOnly, [string]$Pair, [string]$ConfirmBoot)
 . "$PSScriptRoot\esp-common.ps1"
 
 if ($ConfirmBoot) {
-    $b = Get-PendingBackup
-    if (-not $b) { '부팅 확인을 기다리는 교체가 없음'; return }
     Use-Esp {
         $r = Read-Record
         if (-not $r.Ok) { throw 'ESP 의 커널·initrd 쌍이 온전하지 않음' }
         if ($r.Kver -cne $ConfirmBoot) { throw "ESP 의 커널은 $($r.Kver) 인데 $ConfirmBoot 를 확인하려 함" }
+        $b = Get-RecoveryPoint
+        New-Dir $BackupRoot
+        Set-Text (Get-BootedFile $r.K $r.I) "$ConfirmBoot`n"
+        if ($b) { Set-Text "$($b.Dir)\closed.txt" "$ConfirmBoot`n"; "끝난 복구 지점: $($b.Dir) (내용은 그대로 있음)" }
     }
-    Set-Text "$b\confirmed.txt" "$ConfirmBoot`n"
-    "부팅 확인 기록: $ConfirmBoot (이전 상태 백업은 $b 에 그대로 있음)"
+    "부팅 확인 기록: $ConfirmBoot"
     return
 }
 
@@ -29,7 +30,7 @@ if ($BootOnly) {
     Use-Esp {
         $r = Read-Record; $e = Get-BootEntry
         if (-not $r.Ok) { throw 'ESP 의 커널·initrd 쌍이 온전하지 않음. restore-esp-backup.ps1 로 되돌릴 것' }
-        if ($e.Path -notmatch '^\\gbgo\\' -or (Get-Size "$letter$($e.Path)") -eq 0) { throw "부팅 항목이 ESP 의 부트로더를 가리키지 않음: $($e.Path)" }
+        if (-not (Test-EspLoader $e.Path)) { throw "부팅 항목이 ESP 의 부트로더를 가리키지 않음: $($e.Path)" }
         "커널 $($r.Kver)"
     }
     Set-BootOnce
@@ -73,14 +74,17 @@ try {
         $espOld = $bad -or $envBad -or -not $rec.Ok -or $rec.K -ne $newK -or $rec.I -ne $newI -or $rec.Kver -cne $kver
         if (-not $espOld -and $entry.Path -eq $newPath) { 'ESP 는 이미 이 패키지와 같음'; return }
 
-        # 2) 백업과 검증. 부팅 확인이 끝나지 않은 백업이 있으면 그것이 복구 지점이므로 그대로 둔다.
-        $backup = Get-PendingBackup
-        if ($backup) { "기존 백업 유지: $backup (직전 교체의 부팅 확인이 아직 없음)" }
-        else { $backup = New-Backup $entry; "백업 완료: $backup" }
+        # 2) 백업과 검증. 부팅 확인이 끝나지 않은 복구 지점이 있으면 그대로 두고, 지울 내용이 어느 백업에도 없으면 따로 보관한다.
+        $remove = @(Get-Files $G | Where-Object { $_ -match $known -and ($_ -in $bad -or -not $want.Contains($_)) })
+        $back = Get-RecoveryPoint
+        if ($back) { "복구 지점 유지: $(Format-Backup $back) (직전 교체의 부팅 확인이 아직 없음)" }
+        elseif ((Get-EspState $entry).State -ne 'damaged') { New-Backup $entry 'recovery' }
+        else { Write-Warning '지금 ESP 의 Linux 가 온전하지 않아 복구 지점을 만들지 않는다.' }
+        if ($espOld) { Protect-Current $entry $remove }
+        Assert-SameEsp
 
         if ($espOld) {
             # 3) 옛 파일을 지운 뒤 기준의 공간 계산
-            $remove = @(Get-Files $G | Where-Object { $_ -match $known -and ($_ -in $bad -or -not $want.Contains($_)) })
             $need = [long]1024
             foreach ($p in $bad) { $need += Get-Size $want[$p][0] }
             if ($envBad) { $need += 1024 }

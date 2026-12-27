@@ -7,10 +7,16 @@
 # ESP 에는 한 쌍만 두고, 교체 전 \gbgo\ 전체와 부팅 항목 경로를 Windows 드라이브에 백업한다.
 # 교체 중에는 부팅 가능한 Linux 가 없을 수 있다. EFI\Microsoft 와 기본 부팅 순서는 건드리지 않는다.
 #
+# 지우기 규칙: ESP 의 온전한 커널·initrd 는, 검증된 백업에 같은 해시로 들어 있을 때만 지운다(Protect-Current).
+#
 # 백업 (<백업 폴더>\<시각>\)
-#   gbgo\, entry.txt, SHA256SUMS : 내용
-#   ready.txt                    : SHA256SUMS 의 해시. 전부 다시 읽어 확인한 뒤에만 생기며, 그 전에는 ESP 를 바꾸지 않는다.
-#   confirmed.txt                : 새 커널 부팅을 확인했다는 표시. 없으면 이 백업이 복구 지점이라 새 백업을 만들지 않는다.
+#   gbgo\, info.txt, SHA256SUMS : 내용. info.txt 에는 ESP 파티션 ID, 종류, 상태, 커널 버전, 부팅 항목 경로가 있다.
+#   ready.txt                   : SHA256SUMS 의 해시. 전부 다시 읽어 확인한 뒤에만 생기며, 그 전에는 ESP 를 바꾸지 않는다.
+#   closed.txt                  : 이 복구 지점에서 시작한 교체의 부팅 확인이 끝났다는 표시
+# 종류(role)  recovery = 복구 지점. 부팅 확인이 끝날 때까지 하나만 있고 복구의 기본 대상이다.
+#             extra    = 지우기 직전에 다른 백업에 없던 내용을 따로 남긴 것. -Backup 으로 지정해야 쓰인다.
+# 상태(state) linux = 온전한 한 벌, damaged = 온전하지 않음(복구 지점이 되지 않음), empty = Linux 없음
+# <백업 폴더>\booted-<커널>-<initrd>.txt : -ConfirmBoot 로 부팅을 확인한 쌍
 $ErrorActionPreference = 'Stop'
 $Nat = if (Test-Path 'C:\Windows\Sysnative') { 'C:\Windows\Sysnative' } else { 'C:\Windows\System32' }
 $Tools = 'C:\Example\gbgo-tools'
@@ -18,6 +24,7 @@ $letter = 'S:'
 $BackupRoot = "$Tools\esp-backup"
 $G = "$letter\gbgo"
 $desc = 'GBGO Linux test'
+$espType = '{c12a7328-f81f-11d2-ba4b-00a0c93ec93b}'
 $known = '^(loader-[0-9a-f]{16}\\.*|vmlinuz[^\\]*|initrd[^\\]*|pair[^\\]*\.env|grub\.cfg|grubaa64\.efi|kernel-version[^\\]*|dtb\\.*)$'
 
 # --- 파일 ---
@@ -93,6 +100,26 @@ function Set-BootOnce {
 }
 
 # --- ESP ---
+function Get-VolumePath($drive) {
+    $o = "$(& "$Nat\mountvol.exe" "$drive\" /L)"
+    if ($LASTEXITCODE -ne 0 -or $o -notmatch '\\\\\?\\Volume\{[0-9a-fA-F-]{36}\}\\') { throw "$drive 의 볼륨을 확인하지 못함: $o" }
+    $Matches[0]
+}
+# $letter 가 이 Windows 를 부팅한 ESP 인지 확인하고 그 파티션의 고유 ID 를 돌려준다.
+# 드라이브 문자나 bootmgfw.efi 만으로는 다른 디스크의 Windows ESP 와 구별할 수 없다.
+function Get-EspId {
+    $p = @(Get-Partition | Where-Object { "$($_.GptType)" -eq $espType -and $_.IsSystem })
+    if ($p.Count -ne 1) { throw "이 Windows 가 부팅한 ESP 를 하나로 정하지 못함 ($($p.Count)개)" }
+    if (-not (Get-Disk -Number $p[0].DiskNumber).IsSystem) { throw 'ESP 가 시스템 디스크에 있지 않음' }
+    $id = "$($p[0].Guid)".ToLower()
+    if ($id -notmatch '^\{[0-9a-f-]{36}\}$') { throw "ESP 파티션 ID 를 읽지 못함: $id" }
+    $v = Get-VolumePath $letter
+    if (@($p[0].AccessPaths) -notcontains $v) { throw "$letter 에 다른 볼륨($v)이 붙어 있음. 이 Windows 의 ESP 가 아니므로 아무것도 바꾸지 않음. $letter 를 비우고 다시 실행할 것" }
+    if (-not (Test-Path "$letter\EFI\Microsoft\Boot\bootmgfw.efi")) { throw "$letter 가 Windows ESP 가 아님" }
+    $id
+}
+# 바꾸기 직전에 다시 확인한다
+function Assert-SameEsp { if ((Get-EspId) -ne $EspId) { throw '작업 중에 ESP 가 바뀜' } }
 function Use-Esp([scriptblock]$body) {
     $mounted = $false
     if (-not (Test-Path "$letter\")) {
@@ -101,7 +128,7 @@ function Use-Esp([scriptblock]$body) {
         $mounted = $true
     }
     try {
-        if (-not (Test-Path "$letter\EFI\Microsoft\Boot\bootmgfw.efi")) { throw "$letter 가 Windows ESP 가 아님" }
+        $EspId = Get-EspId
         . $body
     } finally {
         if ($mounted) { & "$Nat\mountvol.exe" $letter /D }
@@ -118,6 +145,22 @@ function Read-Record {
     $r.Ok = $r.K -and $r.I -and (Test-File "$G\$($r.K)" $r.K.Substring(8)) -and (Test-File "$G\$($r.I)" $r.I.Substring(7))
     $r
 }
+# 지금 \gbgo\ 의 상태. 예전 배치에는 해시 기록이 없어 필요한 파일이 있는지만 본다.
+function Get-EspState($entry) {
+    $files = @(Get-Files $G | Where-Object { $_ -match $known })
+    $r = @{ State = 'damaged'; K = ''; I = ''; Kver = '' }
+    if (-not $files) { $r.State = 'empty'; return $r }
+    if ($files -contains 'pair.env') {
+        $rec = Read-Record; $r.K = $rec.K; $r.I = $rec.I; $r.Kver = $rec.Kver; $ok = $rec.Ok
+        $ok = $ok -and @($files | Where-Object { $_ -match '^loader-[^\\]+\\grub\.cfg$' -and (Get-Size "$G\$_") })
+    } else {
+        $ok = (Get-Size "$G\vmlinuz") -and (Get-Size "$G\initrd.img") -and (Get-Size "$G\grub.cfg")
+        if (Get-Size "$G\kernel-version.txt") { $r.Kver = (Get-Content -LiteralPath "$G\kernel-version.txt" -Raw).Trim() }
+    }
+    if ($ok -and (Test-EspLoader $entry.Path)) { $r.State = 'linux' }
+    $r
+}
+function Test-EspLoader($path) { $path -match '^\\gbgo\\' -and (Get-Size "$letter$path") -gt 0 }
 # 삭제만으로는 언제 장치에 반영될지 알 수 없다. 내용을 먼저 무효로 덮어 내려보낸 뒤 지운다.
 function Clear-Record {
     foreach ($p in @(Get-Files $G | Where-Object { $_ -match '^pair[^\\]*\.env$' })) {
@@ -141,34 +184,64 @@ function Assert-Space([long]$need, $remove, [long]$margin) {
 }
 
 # --- 백업 ---
+function Read-Info($dir) {
+    $i = @{ Dir = $dir; Name = (Split-Path $dir -Leaf); Closed = (Test-Path -LiteralPath "$dir\closed.txt") }
+    foreach ($line in (Get-Content -LiteralPath "$dir\info.txt" -Encoding ASCII)) { if ($line -match '^([a-z]+)=(.*)$') { $i[$Matches[1]] = $Matches[2].Trim() } }
+    if ($i.esp -notmatch '^\{[0-9a-f-]{36}\}$' -or $i.role -notin 'recovery', 'extra' -or $i.state -notin 'linux', 'damaged', 'empty') { throw "백업 정보가 손상됨: $dir" }
+    $i.Booted = $i.kernel -and (Test-Path -LiteralPath (Get-BootedFile $i.kernel $i.initrd))
+    $i
+}
+function Get-BootedFile($k, $i) { "$BackupRoot\booted-$($k -replace '^vmlinuz-(.{16}).*$', '$1')-$($i -replace '^initrd-(.{16}).*$', '$1').txt" }
+# 완성된 백업 모두. 내용 검증은 쓰는 쪽에서 Test-Backup 으로 한다.
+function Get-Backups {
+    if (-not (Test-Path -LiteralPath $BackupRoot)) { return }
+    Get-ChildItem -LiteralPath $BackupRoot -Directory | Sort-Object Name | Where-Object { Test-Path -LiteralPath "$($_.FullName)\ready.txt" } | ForEach-Object { Read-Info $_.FullName }
+}
+function Format-Backup($b) {
+    $s = @{ linux = "커널 $($b.kver)"; damaged = '온전하지 않은 ESP'; empty = 'Linux 없음' }[$b.state]
+    $r = if ($b.role -eq 'extra') { '추가 보관' } elseif ($b.Closed) { '끝난 복구 지점' } else { '현재 복구 지점' }
+    "$($b.Name): $s, $r$(if ($b.Booted) { ', 부팅 확인됨' })"
+}
 function Test-Backup($dir) {
     if (-not (Test-Path -LiteralPath "$dir\ready.txt")) { throw "완성되지 않은 백업: $dir" }
     if ((Get-Content -LiteralPath "$dir\ready.txt" -Raw).Trim() -ne (Get-Sha "$dir\SHA256SUMS")) { throw "백업 목록이 손상됨: $dir" }
     $sums = Read-Sums $dir
-    if (-not $sums['entry.txt']) { throw "백업에 부팅 항목 기록이 없음: $dir" }
+    if (-not $sums['info.txt']) { throw "백업 정보가 목록에 없음: $dir" }
     $sums
 }
-# 아직 부팅 확인이 끝나지 않은 교체의 복구 지점. 손상됐으면 덮어쓰지 않고 멈춘다.
-function Get-PendingBackup {
-    if (-not (Test-Path -LiteralPath $BackupRoot)) { return }
-    $p = @(Get-ChildItem -LiteralPath $BackupRoot -Directory | Where-Object {
-        (Test-Path -LiteralPath "$($_.FullName)\ready.txt") -and -not (Test-Path -LiteralPath "$($_.FullName)\confirmed.txt") })
-    if ($p.Count -gt 1) { throw "확인되지 않은 백업이 여러 개: $($p.Name -join ', ')" }
-    if ($p.Count -eq 1) { [void](Test-Backup $p[0].FullName); $p[0].FullName }
+# 아직 부팅 확인이 끝나지 않은 교체의 복구 지점. 손상됐거나 다른 ESP 의 것이면 덮어쓰지 않고 멈춘다.
+function Get-RecoveryPoint {
+    $p = @(Get-Backups | Where-Object { $_.role -eq 'recovery' -and -not $_.Closed })
+    if ($p.Count -gt 1) { throw "복구 지점이 여러 개: $(($p | ForEach-Object { $_.Name }) -join ', ')" }
+    if ($p.Count -eq 0) { return }
+    if ($p[0].esp -ne $EspId) { throw "복구 지점 $($p[0].Name) 은 다른 ESP $($p[0].esp) 의 백업임 (지금 $EspId). 자동으로 진행하지 않음" }
+    [void](Test-Backup $p[0].Dir)
+    $p[0]
 }
-function New-Backup($entry) {
-    if ((Split-Path $BackupRoot -Qualifier) -eq $letter) { throw '백업 폴더가 ESP 안에 있음' }
+function New-Backup($entry, $role) {
+    if ((Get-VolumePath (Split-Path $BackupRoot -Qualifier)) -eq (Get-VolumePath $letter)) { throw '백업 폴더가 ESP 안에 있음' }
+    $now = Get-EspState $entry
+    if ($now.State -eq 'damaged') {
+        if ($role -eq 'recovery') { throw '온전하지 않은 ESP 는 복구 지점이 될 수 없음' }
+        Write-Warning '지금 ESP 의 Linux 가 온전하지 않다. 남은 파일을 보관하지만 정상 복구 지점으로 쓰지 않는다.'
+    }
+    $files = @(Get-Files $G)
+    $need = [long]64MB
+    foreach ($p in $files) { $need += Get-Size "$G\$p" }
+    $free = [long](Get-PSDrive (Split-Path $BackupRoot -Qualifier).TrimEnd(':')).Free
+    if ($free -lt $need) { throw "Windows 드라이브 공간 부족 ($need 바이트 필요, $free 바이트 가능) — ESP 는 그대로 둠" }
+
     $name = Get-Date -Format 'yyyyMMdd-HHmmss'; $dir = "$BackupRoot\$name"; $n = 1
     while (Test-Path -LiteralPath $dir) { $n++; $dir = "$BackupRoot\$name-$n" }
     New-Dir $BackupRoot; New-Dir $dir
     $lines = @()
-    foreach ($p in @(Get-Files $G)) {
+    foreach ($p in $files) {
         $h = Get-Sha "$G\$p"
         Add-File "$G\$p" "$dir\gbgo\$p" $h
         $lines += "$h  ./gbgo/$($p -replace '\\', '/')"
     }
-    Set-Text "$dir\entry.txt" "$($entry.Path)`n"
-    $lines += "$(Get-Sha "$dir\entry.txt")  ./entry.txt"
+    Set-Text "$dir\info.txt" "esp=$EspId`nrole=$role`nstate=$($now.State)`nkver=$($now.Kver)`nkernel=$($now.K)`ninitrd=$($now.I)`npath=$($entry.Path)`n"
+    $lines += "$(Get-Sha "$dir\info.txt")  ./info.txt"
     Set-Text "$dir\SHA256SUMS" (($lines -join "`n") + "`n") 'UTF8'
     # 목록과 파일을 전부 다시 읽고, 그 사이 ESP 가 바뀌지 않았는지도 본다
     $sums = Read-Sums $dir
@@ -180,5 +253,26 @@ function New-Backup($entry) {
     Rename-Item -LiteralPath "$dir\ready.tmp" -NewName 'ready.txt'
     Write-Flushed "$dir\ready.txt"
     [void](Test-Backup $dir)
-    $dir
+    Write-Output "백업 완료: $(Format-Backup (Read-Info $dir))"
+}
+# 지울 파일 가운데 온전한 커널·initrd 가 검증된 백업에 없으면 지금 ESP 전체를 따로 백업한다.
+# 이름의 해시와 내용이 다른 파일은 쓰다 만 것이므로 지킬 대상이 아니다.
+function Protect-Current($entry, $remove) {
+    $hashes = @(foreach ($p in $remove) {
+        if ($p -notmatch '(^|\\)(vmlinuz|initrd)[^\\]*$' -or (Get-Size "$G\$p") -eq 0) { continue }
+        $h = Get-Sha "$G\$p"
+        if ($p -match '-([0-9a-f]{64})$' -and $Matches[1] -ne $h) { continue }
+        $h
+    })
+    foreach ($b in @(Get-Backups | Where-Object { $_.esp -eq $EspId })) {
+        if (-not $hashes) { return }
+        $listed = Get-Content -LiteralPath "$($b.Dir)\SHA256SUMS" -Raw
+        if (-not @($hashes | Where-Object { $listed -match $_ })) { continue }
+        try { $sums = Test-Backup $b.Dir } catch { Write-Warning "쓸 수 없는 백업: $_"; continue }
+        $hashes = @($hashes | Where-Object { $sums.Values -notcontains $_ })
+    }
+    if ($hashes) {
+        '지금 ESP 의 커널이 어느 백업에도 없어 따로 보관한다.'
+        New-Backup $entry 'extra'
+    }
 }

@@ -45,7 +45,10 @@ clean_tmp() { case "$T" in */gbgo-test.????????) [ ! -f "$T/gbgo-test-marker" ] 
 trap clean_tmp EXIT
 NEED="python3 unshare mkfs.vfat fsck.vfat mcopy mdel mkfs.ext4 e2fsck sfdisk dtc fdtget grub-script-check grub-editenv dpkg-query"
 # 표준 입력으로 받은 소스를 임시 폴더에 풀고 $1 을 실행하는 스크립트
-RUNNER='d=$(mktemp -d /tmp/gbgo-test.XXXXXXXX) && trap "rm -rf $d" EXIT && tar -C "$d" -xf - && cd "$d/tests" || exit 1
+RUNNER='d=$(mktemp -d /tmp/gbgo-test.XXXXXXXX) || exit 1
+case "$d" in /tmp/gbgo-test.????????) ;; *) exit 1 ;; esac
+trap "rm -rf $d" EXIT
+tar -C "$d" -xf - && cd "$d/tests" && [ "$PWD" = "$d/tests" ] || exit 1
 export PATH="$PATH:/usr/sbin:/sbin" PYTHONDONTWRITEBYTECODE=1
 eval "$1"'
 PROBE='export PATH="$PATH:/usr/sbin:/sbin"; for c in '$NEED'; do command -v $c >/dev/null || { echo "$c 없음"; exit 1; }; done; unshare -rm true || { echo "사용자 네임스페이스 사용 불가"; exit 1; }'
@@ -80,7 +83,7 @@ if command -v powershell.exe >/dev/null 2>&1 && command -v cygpath >/dev/null 2>
     mkdir "$T/packages"
     if on_linux "$RUNNER" sh "python3 make_packages.py" < "$T/src.tar" > "$T/packages.tar" && tar -C "$T/packages" -xf "$T/packages.tar"; then
       for part in stop-legacy stop-one stop-windows fail-legacy fail-one fail-windows \
-        restore-legacy-end restore-legacy-mid restore-one-end restore-one-mid cases; do
+        restore-legacy-end restore-legacy-mid restore-one-end restore-one-mid guard cases; do
         job "setup-$part" ps tests/setup.tests.ps1 -Packages "$(cygpath -w "$T/packages")" -Python "$(cygpath -w "$PY")" -Part "$part"
       done
     else
