@@ -1,8 +1,14 @@
-﻿# 검토용 예시. 실제 장치에서 실행 금지. 디스크 기록 또는 ESP 삭제가 발생한다.
+﻿# 검토용 예시. 가상 디스크로만 시험했고 실제 장치에서는 확인하지 않았다. 디스크 기록과 ESP 변경이 발생한다.
 # 노트북(Windows)에서 SYSTEM 예약작업으로 실행:
-#  1) gbgo-live.img.gz 를 풀면서 시험 USB 에 원시 기록 (GPT 1 MiB 는 마지막에)
-#  2) 다시 읽어 SHA256 대조 — 실패하면 여기서 중단(재부팅 안 함)
-#  3) setup-onetime-boot.ps1 로 내장 ESP 갱신 + 1회 부팅 설정 후 즉시 재부팅
+#  1) gbgo-live.img.gz 를 끝까지 풀어 길이와 SHA-256 을 확인 (여기까지 디스크는 읽기만 함)
+#  2) target-disk.json 의 고유 ID·일련번호·크기와 일치하는 USB 하나를 고르고, 연 핸들에서 다시 확인
+#  3) 시험 USB 에 원시 기록 (GPT 1 MiB 는 마지막에)
+#  4) 다시 읽어 SHA256 대조 — 실패하면 여기서 중단(재부팅 안 함)
+#  5) setup-onetime-boot.ps1 로 내장 ESP 갱신 + 1회 부팅 설정 후 즉시 재부팅
+# 1), 2) 에서 하나라도 어긋나면 한 바이트도 쓰지 않고 종료 코드 1 로 끝난다.
+#
+# target-disk.json 은 기록할 USB 하나만 꽂고 직접 만든다:
+#   Get-Disk -Number <번호> | Select-Object UniqueId, SerialNumber, Size | ConvertTo-Json | Set-Content -Encoding UTF8 target-disk.json
 $ErrorActionPreference = 'Stop'
 $T = 'C:\Example\gbgo-tools'
 $Gz = "$T\gbgo-live.img.gz"
@@ -14,15 +20,28 @@ Set-Content -Path $Log -Value '' -Encoding UTF8
 Add-Type -Name Pwr -Namespace Gbgo -MemberDefinition '[DllImport("kernel32.dll")] public static extern uint SetThreadExecutionState(uint f);'
 [void][Gbgo.Pwr]::SetThreadExecutionState([uint32]2147483651)
 try {
+    $head = 1048576
     $expect = (Get-Content "$T\gbgo-live.img.sha256" -Raw).Split(' ')[0].Trim().ToLower()
+    if ($expect -notmatch '^[0-9a-f]{64}$') { throw 'SHA-256 기록 형식 오류' }
     $len = [long](Get-Content "$T\gbgo-live.img.size" -Raw).Trim()
+    if ($len -le $head -or $len % 512 -ne 0) { throw "이미지 길이 기록 오류 $len" }
+    $want = Get-Content "$T\target-disk.json" -Raw | ConvertFrom-Json
+    $wantId = "$($want.UniqueId)".Trim(); $wantSerial = "$($want.SerialNumber)".Trim(); $wantSize = [long]$want.Size
+    # 일련번호가 없거나 0 뿐인 USB 는 같은 모델의 다른 디스크와 구별할 수 없다.
+    if (-not $wantId -or $wantSerial -match '^[0\s]*$' -or $wantSize -le 0) { throw 'target-disk.json 에 고유 ID·일련번호·크기가 모두 있어야 함' }
 
-    # 같은 모델과 용량의 다른 USB 하나도 이 조건을 통과한다. 고유 ID 확인 절차가 없어 다른 디스크를 지울 수 있다.
-    $d = Get-Disk | Where-Object { $_.BusType -eq 'USB' -and $_.FriendlyName -eq 'EXAMPLE-NOT-A-DEVICE' -and [math]::Round($_.Size / 1GB, 1) -eq 29.3 }
-    if (@($d).Count -ne 1) { throw "시험 USB 를 정확히 하나 찾지 못함 ($(@($d).Count))" }
-    if ($d.IsBoot -or $d.IsSystem) { throw '부팅/시스템 디스크임' }
-    $n = $d.Number
-    L "대상 디스크 $n $($d.FriendlyName) $([math]::Round($d.Size/1GB,1))GB, 이미지 $len bytes"
+    # 디스크 번호는 뽑고 꽂을 때마다 바뀌므로 믿지 않는다. 번호가 가리키는 디스크가 그 USB 인지 매번 다시 묻는다.
+    function Assert-Target($d) {
+        if ("$($d.UniqueId)".Trim() -cne $wantId -or "$($d.SerialNumber)".Trim() -cne $wantSerial -or [long]$d.Size -ne $wantSize) { throw "디스크 $($d.Number) 가 지정한 USB 가 아님" }
+        if ($d.BusType -ne 'USB') { throw "USB 디스크가 아님 ($($d.BusType))" }
+        if ($d.IsBoot -or $d.IsSystem) { throw '부팅/시스템 디스크임' }
+        if ([long]$d.Size -lt $len) { throw "용량 부족: 디스크 $($d.Size), 이미지 $len" }
+        if ($len % [int]$d.LogicalSectorSize -ne 0) { throw "섹터 크기 불일치 $($d.LogicalSectorSize)" }
+        foreach ($p in @($env:SystemDrive, $Gz)) {
+            $sys = Get-Partition -DriveLetter ([IO.Path]::GetFullPath("$p\")[0]) -ErrorAction Stop
+            if (@($sys | ForEach-Object { $_.DiskNumber }) -contains $d.Number) { throw "Windows 또는 이미지 파일이 있는 디스크임: $p" }
+        }
+    }
 
     Add-Type -TypeDefinition @"
 using System; using System.IO; using System.Runtime.InteropServices; using Microsoft.Win32.SafeHandles;
@@ -37,6 +56,19 @@ public static class Raw {
   }
   [DllImport("kernel32.dll", SetLastError=true)]
   static extern bool DeviceIoControl(SafeFileHandle h, uint code, IntPtr inb, int insz, IntPtr outb, int outsz, out int ret, IntPtr ov);
+  // 열린 핸들이 실제로 가리키는 장치의 "버스 종류|크기|일련번호". 번호가 재사용돼도 핸들은 다른 장치로 옮겨 가지 않는다.
+  public static string Identify(FileStream f) { return Identify(f.SafeFileHandle); }
+  public static string Identify(SafeFileHandle h) {
+    int r; IntPtr q = Marshal.AllocHGlobal(12), b = Marshal.AllocHGlobal(4096);
+    try {
+      for (int i = 0; i < 12; i++) Marshal.WriteByte(q, i, 0);           // StorageDeviceProperty, PropertyStandardQuery
+      if (!DeviceIoControl(h, 0x2D1400, q, 12, b, 4096, out r, IntPtr.Zero) || r < 36) throw new IOException("query property fail err=" + Marshal.GetLastWin32Error());
+      int so = Marshal.ReadInt32(b, 24), bus = Marshal.ReadInt32(b, 28);  // SerialNumberOffset, BusType
+      string sn = (so > 0 && so < r) ? Marshal.PtrToStringAnsi(IntPtr.Add(b, so)).Trim() : "";
+      if (!DeviceIoControl(h, 0x700A0, IntPtr.Zero, 0, b, 4096, out r, IntPtr.Zero) || r < 32) throw new IOException("geometry fail err=" + Marshal.GetLastWin32Error());
+      return bus + "|" + Marshal.ReadInt64(b, 24) + "|" + sn;             // DISK_GEOMETRY_EX.DiskSize
+    } finally { Marshal.FreeHGlobal(q); Marshal.FreeHGlobal(b); }
+  }
   // 볼륨 잠금 + 분리. 반환 핸들은 기록이 끝날 때까지 열어 둔다.
   public static SafeFileHandle LockDismount(string volPath) {
     var h = CreateFile(volPath, 0xC0000000u, 3u, IntPtr.Zero, 3u, 0u, IntPtr.Zero);
@@ -54,24 +86,54 @@ public static class Raw {
   }
 }
 "@
-    # Clear-Disk 는 이 노트북에서 BSOD(0x3B)를 일으켰다 -> 볼륨만 잠그고 분리한 뒤 원시 기록
-    $locks = @()
-    foreach ($part in @(Get-Partition -DiskNumber $n -ErrorAction SilentlyContinue)) {
-        $v = $part | Get-Volume -ErrorAction SilentlyContinue
-        if ($v -and $v.Path) {
-            $vp = $v.Path.TrimEnd('\') -replace '^\\\\\?\\', '\\.\'
-            $locks += [Raw]::LockDismount($vp)
-            L "볼륨 잠금/분리: $vp"
-        }
-    }
-    L "잠근 볼륨 $($locks.Count)개"
-
-    $head = 1048576
-    $in = New-Object IO.Compression.GZipStream([IO.File]::OpenRead($Gz), [IO.Compression.CompressionMode]::Decompress)
-    $out = [Raw]::Open($n, $true)
+    # 이미지를 끝까지 풀어 길이와 해시를 먼저 확인한다. 같은 핸들을 기록까지 쥐고 있어 그 사이 파일이 바뀔 수 없다.
+    $gzFile = [IO.File]::Open($Gz, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
+    $in = $null; $out = $null; $locks = @()
     try {
+        $in = New-Object IO.Compression.GZipStream($gzFile, [IO.Compression.CompressionMode]::Decompress, $true)
+        $sha = [Security.Cryptography.SHA256]::Create(); $got = [long]0
+        while ($true) {
+            $b = [Raw]::ReadFull($in, 4194304)
+            if ($b.Length -eq 0) { break }
+            $got += $b.Length
+            if ($got -gt $len) { throw "이미지가 기록된 길이보다 김 ($len)" }
+            [void]$sha.TransformBlock($b, 0, $b.Length, $null, 0)
+        }
+        [void]$sha.TransformFinalBlock((New-Object byte[] 0), 0, 0)
+        if ($got -ne $len) { throw "이미지가 잘림 $got / $len" }
+        if (([BitConverter]::ToString($sha.Hash) -replace '-', '').ToLower() -ne $expect) { throw '이미지 SHA-256 불일치' }
+        L "이미지 확인: $len bytes, $expect"
+        $in.Close(); $gzFile.Position = 0
+        $in = New-Object IO.Compression.GZipStream($gzFile, [IO.Compression.CompressionMode]::Decompress, $true)
+
+        $d = @(Get-Disk | Where-Object { "$($_.UniqueId)".Trim() -ceq $wantId -and "$($_.SerialNumber)".Trim() -ceq $wantSerial })
+        if ($d.Count -ne 1) { throw "지정한 USB 를 정확히 하나 찾지 못함 ($($d.Count))" }
+        $d = $d[0]; $n = $d.Number
+        Assert-Target $d
+        L "대상 디스크 $n $($d.FriendlyName) $([math]::Round($d.Size/1GB,1))GB"
+
+        # 여는 동안 USB 가 바뀔 수 있다. 연 핸들이 그 장치인지 장치에 직접 물어본다. 이후 기록은 이 핸들로만 한다.
+        $out = [Raw]::Open($n, $true)
+        $id = [Raw]::Identify($out)
+        if ($id -cne "7|$wantSize|$wantSerial") { throw '연 디스크가 지정한 USB 가 아님' }
+
+        # Clear-Disk 는 이 노트북에서 BSOD(0x3B)를 일으켰다 -> 볼륨만 잠그고 분리한 뒤 원시 기록
+        foreach ($part in @(Get-Partition -DiskNumber $n -ErrorAction SilentlyContinue)) {
+            $v = $part | Get-Volume -ErrorAction SilentlyContinue
+            if ($v -and $v.Path) {
+                $vp = $v.Path.TrimEnd('\') -replace '^\\\\\?\\', '\\.\'
+                $locks += [Raw]::LockDismount($vp)
+                L "볼륨 잠금/분리: $vp"
+            }
+        }
+        L "잠근 볼륨 $($locks.Count)개"
+
+        # 쓰기 직전 마지막 확인: Windows 가 보는 디스크 정보와 핸들 둘 다
+        Assert-Target (Get-Disk -Number $n)
+        if ([Raw]::Identify($out) -cne $id) { throw '쓰기 직전 디스크가 바뀜' }
+
         $hb = [Raw]::ReadFull($in, $head)
-        # 여기서 기존 파티션 정보가 사라진다. 뒤의 해시 검사는 오기록이나 손상된 입력으로 인한 삭제를 막지 못한다.
+        if ($hb.Length -ne $head) { throw '이미지 머리 부분 읽기 실패' }
         $out.Position = 0; $out.Write((New-Object byte[] $head), 0, $head)
         $out.Position = $head
         $done = [long]$head; $sw = [Diagnostics.Stopwatch]::StartNew(); $last = 0
@@ -86,12 +148,18 @@ public static class Raw {
         if ($done -ne $len) { throw "기록 길이 불일치 $done / $len" }
         $out.Flush()
         $out.Position = 0; $out.Write($hb, 0, $head); $out.Flush()
-    } finally { $in.Close(); $out.Close(); foreach ($h in $locks) { $h.Close() } }
+    } finally {
+        if ($in) { $in.Close() }
+        $gzFile.Close()
+        if ($out) { $out.Close() }
+        foreach ($h in $locks) { $h.Close() }
+    }
     L ("쓰기 완료 {0:N0}s" -f $sw.Elapsed.TotalSeconds)
 
     $sha = [Security.Cryptography.SHA256]::Create()
     $rd = [Raw]::Open($n, $false)
     try {
+        if ([Raw]::Identify($rd) -cne $id) { throw '검증할 디스크가 기록한 디스크가 아님' }
         $left = $len
         while ($left -gt 0) {
             $want = [int][math]::Min([long]4194304, $left)

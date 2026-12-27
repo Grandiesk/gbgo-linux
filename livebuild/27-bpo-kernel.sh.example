@@ -4,20 +4,45 @@
 set -eu
 B=/root/gbgo-build
 R=$B/rootfs
+. /opt/gbgo-remote/livebuild/build-lib.sh
 chr() { chroot "$R" /usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin DEBIAN_FRONTEND=noninteractive "$@"; }
-cleanup() { for m in dev/pts dev sys proc; do mountpoint -q "$R/$m" && umount -l "$R/$m"; done; rm -f "$R/etc/resolv.conf"; }
+assert_no_mounts "$R"
+cleanup() {
+  rc=$?
+  trap - EXIT
+  for m in dev/pts dev sys proc; do
+    if mountpoint -q "$R/$m"; then
+      # 지연 해제(-l)는 쓰지 않는다. 사용 중이면 실패를 드러내야 다음 단계가 안전하다.
+      umount "$R/$m" || { echo "!! $R/$m 마운트 해제 실패" >&2; [ "$rc" != 0 ] || rc=1; }
+    fi
+  done
+  rm -f "$R/etc/resolv.conf"
+  exit "$rc"
+}
 trap cleanup EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 mount -t proc proc "$R/proc"; mount -t sysfs sys "$R/sys"; mount --bind /dev "$R/dev"; mount --bind /dev/pts "$R/dev/pts"
 cp /etc/resolv.conf "$R/etc/resolv.conf"
 
-echo 'deb http://deb.debian.org/debian trixie-backports main contrib non-free non-free-firmware' > "$R/etc/apt/sources.list.d/trixie-backports.list"
+MIRROR=$(debian_mirror)
+VALID=true
+if [ -n "${GBGO_SNAPSHOT:-}" ]; then VALID=false; fi
+echo "deb $MIRROR trixie-backports main contrib non-free non-free-firmware" > "$R/etc/apt/sources.list.d/trixie-backports.list"
 rm -f "$R/etc/initramfs-tools/hooks/gbgo-fw"
-chr apt-get update -qq
+chr apt-get -o "Acquire::Check-Valid-Until=$VALID" update -qq
 chr apt-get install -y -qq -t trixie-backports --no-install-recommends linux-image-arm64 linux-headers-arm64 >/dev/null
 chr apt-get clean
-KV=$(ls "$R/lib/modules" | sort -V | tail -1)
+KV=$(latest_kernel "$R")
+[ -d "$R/lib/modules/$KV" ] || die "커널 모듈 없음: $KV"
 echo "새 커널: $KV  모듈 $(find "$R/lib/modules/$KV" -name '*.ko*' | wc -l)개"
-chr update-initramfs -u -k all 2>&1 | grep -v 'fsck hook' | tail -2
-ls -la "$R/boot" | grep -E "vmlinuz|initrd" | awk '{print $5, $9}'
-chr lsinitramfs "/boot/initrd.img-$KV" | grep -cE 'dwc3-qcom|ufs-qcom|gbgo-crumb|gbgo-staged'
-head -c 2 "$R/boot/vmlinuz-$KV" | od -An -c
+LOG=$B/initramfs.log
+rc=0
+chr update-initramfs -u -k all > "$LOG" 2>&1 || rc=$?
+tail -5 "$LOG"
+[ "$rc" = 0 ] || die "update-initramfs 실패 (종료 코드 $rc, 로그 $LOG)"
+check_initrd "$R" "$KV"
+ls -la "$R/boot"
+[ "$(head -c 2 "$R/boot/vmlinuz-$KV")" = MZ ] || die "커널이 PE 형식이 아님: $KV"
+record_packages "$R" "$B/rootfs-packages.tsv"

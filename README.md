@@ -2,7 +2,7 @@
 
 Samsung Galaxy Book Go LTE **NT345XLA**(Snapdragon 7c Gen 2, SC7180)에서 Debian 13 arm64를 외장 USB로 구동하기 위한 커널, 장치 트리와 이미지 제작 코드다. 평소에는 텍스트 콘솔을 사용하고, 필요할 때만 Wayland 데스크톱이나 Chrome Remote Desktop을 띄운다.
 
-> **디스크 기록 및 ESP 갱신 예시를 실기에서 실행하지 말 것.** USB 모델명과 용량만으로는 같은 규격의 다른 디스크를 구별할 수 없다. 기록 후 해시를 확인할 때는 기존 파티션 정보가 이미 지워진 상태다. 내장 EFI 시스템 파티션(ESP) 갱신도 기존 복구본을 먼저 삭제할 수 있어, 복사 도중 전원이 끊기거나 공간이 부족하면 Linux 부팅 파일과 복구본을 함께 잃을 수 있다. 두 문제 모두 미해결이다.
+> **디스크 기록 및 ESP 갱신 예시를 실기에서 실행하지 말 것.** 아직 실기에서 확인하지 않았다. 대상 USB의 고유 ID와 이미지 해시를 첫 쓰기 전에 확인하고, ESP 갱신은 기존 부팅 쌍을 남기도록 고쳤지만 가상 디스크, FAT 이미지와 모의 명령으로만 시험했다. 기기의 GRUB과 펌웨어에서 새 ESP 배치가 부팅되는지는 모른다. 기록된 크기로 보면 내장 ESP에 커널·initrd 두 쌍이 들어가지 않아 [커널 갱신이 거부될 수 있다](PLAN.md#확인된-문제와-보류한-일).
 
 ## 구현과 진행 상황
 
@@ -19,11 +19,11 @@ Windows의 1회 부팅 항목에서 내장 ESP의 GRUB을 시작한다. GRUB은 
 - [dts](dts)에는 기본 보드와 USB-C PD 시험용 장치 트리가 있다. LTE 모뎀용 예약 메모리와 IPA 펌웨어 영역을 구분하고 기기별 무선 주소는 공개본에서 뺐다.
 - [drivers](drivers)에는 BQ25710 충전기, PS8743 USB-C 먹스와 시험용 S2MM005 PD 드라이버가 있다.
 - [kernel](kernel)은 커널 소스에 드라이버와 DTS를 통합하고 설정 조각을 병합한다. [livebuild](livebuild)는 Debian 루트 구성, GRUB과 이미지 조립, 데스크톱 실행에 쓰인 코드 중 공개 가능한 부분이다.
-- [scripts](scripts)는 소스와 루트 파일시스템 점검용이다. `.example`은 동작을 검토하기 위한 자료이며 실행하면 데이터가 삭제될 수 있다.
+- [scripts](scripts)는 소스와 루트 파일시스템 점검용이고, [tests](tests)는 USB 기록, ESP 갱신과 이미지 빌드의 회귀 시험이다. `.example`은 동작을 검토하기 위한 자료이며 실행하면 데이터가 삭제될 수 있다.
 
 ## 재현 범위와 준비물
 
-Linux에서 Git, POSIX 셸, Python 3와 기본 GNU 도구로 소스 구문을 점검할 수 있다. 저장소 루트에서 다음 명령은 디스크 기록이나 부팅을 수행하지 않는다.
+저장소 루트에서 다음 명령으로 소스 구문과 회귀 시험을 돌린다. 임시 폴더의 파일과 모의 명령만 쓰며 디스크 기록이나 부팅을 수행하지 않고 관리자 권한도 필요 없다. Linux 시험에는 Python 3, dosfstools, mtools, e2fsprogs, fdisk, device-tree-compiler, grub-common과 비특권 사용자 네임스페이스가 필요하다. Windows에서는 Git Bash로 실행하며 Linux 시험은 WSL Debian에서 돈다. 환경이 없는 시험은 `SKIP`으로 표시한다.
 
 ```sh
 sh scripts/test.sh
@@ -33,7 +33,7 @@ sh scripts/test.sh
 
 1. 보드 DTB는 Linux 6.12 소스의 `include`와 Qualcomm DTS를 `refs/linux-6.12` 아래에 준비하고 [빌드 절차](dts/build.sh)의 cpp 전처리와 dtc 컴파일을 거친다. 공개 예시의 작업 경로는 `/opt/gbgo-remote`다.
 2. 커스텀 커널은 별도 Linux `v7.4-rc5` 트리, xbill9 계열 기본 설정 `refs/xbill-kernel/config-7.4`, arm64 교차 GCC, make, flex, bison, bc, OpenSSL·ELF 개발 헤더와 pahole이 필요하다. [빌드 스크립트](kernel/build-custom-kernel.sh)의 `DRIVERS_ONLY=1` 단계는 드라이버 3종과 인터커넥트 객체, DTB 2종을 검사한다. 이 단계도 패키지를 설치하고 소스 트리를 변경할 수 있다.
-3. 기존 이미지는 실기 루트 스냅샷을 가져와 [USB 이미지 조립](livebuild/30-image.sh), [내장 ESP 패키지 생성](livebuild/40-internal-boot.sh), 압축과 검증 순으로 만들었다. mmdebstrap, QEMU user, GRUB arm64 EFI, dosfstools, mtools, e2fsprogs를 사용한다. 부분 재빌드 스크립트는 준비된 루트를 가정한다.
+3. 기존 이미지는 실기 루트 스냅샷을 가져와 [USB 이미지 조립](livebuild/30-image.sh), [내장 ESP 패키지 생성](livebuild/40-internal-boot.sh), 압축과 검증 순으로 만들었다. 패키지 버전과 스냅샷 절차는 [빌드 기록](docs/build-record.md)에 있다. mmdebstrap, QEMU user, GRUB arm64 EFI, dosfstools, mtools, e2fsprogs를 사용한다. 부분 재빌드 스크립트는 준비된 루트를 가정한다.
 
 외부 커널 소스와 기본 설정, 실기 스냅샷, 계정·네트워크 설정, 펌웨어 및 완성 이미지는 포함하지 않는다. 공개본만으로 동일한 이미지를 만들 수 없다. 드라이버 등의 백업은 별도 보관 중이며, 요청이 있으면 재배포가 허용된 파일에 한해 업로드할 수 있다. [Windows 드라이버 버전 목록](docs/windows-drivers.md)은 백업의 INF 메타데이터만 정리했다.
 

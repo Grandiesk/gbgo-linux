@@ -1,24 +1,44 @@
 #!/bin/sh
 # 1단계: Debian 13(trixie) arm64 루트FS 생성 (WSL ext4 위에서 작업: 권한/심볼릭 링크 보존)
+# 저장소 시점을 고정하려면 GBGO_SNAPSHOT=YYYYMMDDTHHMMSSZ 를 준다. 절차는 docs/build-record.md.
 set -eu
 B=/root/gbgo-build
+SRC=/opt/gbgo-remote
+. "$SRC/livebuild/build-lib.sh"
 mkdir -p "$B"
-# 강제 종료로 /dev 바인드가 남으면 호스트 장치 노드까지 지울 수 있다. 하위 마운트를 검사하는 단계가 아직 없다.
-rm -rf "$B/rootfs"
+# 강제 종료로 /dev 바인드가 남아 있으면 삭제가 호스트 장치 노드까지 닿는다. 시작 전에 확인하고 중단한다.
+assert_no_mounts "$B"
+NEW=$B/rootfs.new
+LOG=$B/rootfs.log
+safe_rm_tree "$NEW"
 
 BASE="systemd-sysv,udev,dbus,sudo,locales,bash-completion,less,nano,vim-tiny,ca-certificates,curl,wget"
 KERNEL="linux-image-arm64,initramfs-tools,zstd"
 FW="firmware-qcom-soc,firmware-atheros,firmware-linux-free,firmware-misc-nonfree,wireless-regdb"
 NET="network-manager,openssh-server,avahi-daemon,iw,wpasupplicant,rfkill,iproute2,iputils-ping,wireguard-tools"
-WWAN="modemmanager,libqmi-utils,libmbim-utils"
+# 모뎀 원격 프로세서 지원(qrtr-tools 이하 4종)도 필수 패키지라 없으면 생성 자체가 실패해야 한다.
+WWAN="modemmanager,libqmi-utils,libmbim-utils,qrtr-tools,rmtfs,protection-domain-mapper,tqftpserv"
 HW="i2c-tools,gpiod,usbutils,alsa-utils,alsa-ucm-conf,evtest,libinput-tools,v4l-utils,bluez,pciutils,lshw,dmidecode,efibootmgr,parted,dosfstools,e2fsprogs,htop,acpica-tools,device-tree-compiler,upower,brightnessctl"
 
-# 파이프 종료값은 tail 기준이다. 마지막 로그가 출력돼도 mmdebstrap 성공을 보장하지 않는다.
-mmdebstrap --arch=arm64 --variant=minbase \
-  --components=main,contrib,non-free,non-free-firmware \
-  --include="$BASE,$KERNEL,$FW,$NET,$WWAN,$HW" \
-  --customize-hook='chroot "$1" sh -c "for p in qrtr-tools rmtfs pd-mapper tqftpserv; do apt-get install -y -qq \$p >/dev/null 2>&1 && echo \"installed \$p\" || echo \"MISSING \$p\"; done"' \
-  trixie "$B/rootfs" http://deb.debian.org/debian 2>&1 | tail -25
+MIRROR=$(debian_mirror)
+set -- --arch=arm64 --variant=minbase --components=main,contrib,non-free,non-free-firmware
+if [ -n "${GBGO_SNAPSHOT:-}" ]; then
+  # 지난 시점의 저장소는 Release 유효 기간이 끝나 있다. 서명 검증은 그대로 한다.
+  set -- "$@" --aptopt='Acquire::Check-Valid-Until "false"'
+fi
+rc=0
+mmdebstrap "$@" --include="$BASE,$KERNEL,$FW,$NET,$WWAN,$HW" trixie "$NEW" "$MIRROR" > "$LOG" 2>&1 || rc=$?
+tail -25 "$LOG"
+[ "$rc" = 0 ] || die "mmdebstrap 실패 (종료 코드 $rc, 로그 $LOG). 기존 rootfs 는 그대로 둠"
 
-echo "kernel: $(ls "$B/rootfs/boot" | grep vmlinuz)"
+KV=$(latest_kernel "$NEW")
+[ -s "$NEW/boot/initrd.img-$KV" ] || die "initrd 가 만들어지지 않음: $KV"
+record_packages "$NEW" "$B/rootfs-packages.tsv"
+printf 'date=%s\nmirror=%s\nmmdebstrap=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$MIRROR" \
+  "$(dpkg-query -W -f='${Version}' mmdebstrap 2>/dev/null || echo unknown)" > "$B/rootfs-source.txt"
+
+# 새 루트가 완성된 뒤에만 기존 루트를 지운다.
+safe_rm_tree "$B/rootfs"
+mv "$NEW" "$B/rootfs"
+echo "kernel: $KV"
 du -sh "$B/rootfs"

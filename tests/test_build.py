@@ -1,0 +1,253 @@
+"""이미지 빌드 단계: 잔류 마운트와 실패 전달."""
+import hashlib, subprocess, unittest
+from pathlib import Path
+import hostns
+from hostns import B, KV1, KV2, MOCK, R, SRC, make_rootfs, mount_tmpfs, mounts, run
+from gbgolib import boot_pairs, write_exe
+
+LB = SRC / 'livebuild'
+OUT = SRC / 'out'
+
+
+def bind_sentinel(at):
+    """호스트 장치 디렉터리 대신 쓰는 표식 폴더를 루트 안에 바인드한다."""
+    host = Path('/tmp/host-dev')
+    host.mkdir(exist_ok=True)
+    (host / 'sentinel').write_text('host')
+    at.mkdir(parents=True, exist_ok=True)
+    subprocess.run(['mount', '--bind', str(host), str(at)], check=True)
+    return host / 'sentinel'
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        hostns.reset()
+
+    def assertFails(self, p):
+        self.assertNotEqual(p.returncode, 0, p.out[-1500:])
+
+    def assertOk(self, p):
+        self.assertEqual(p.returncode, 0, p.out[-3000:])
+
+
+class Rootfs(Base):
+    def mmdebstrap(self, rc):
+        write_exe(MOCK / 'mmdebstrap', f'''#!/bin/sh
+for a; do case "$a" in /root/*) t=$a;; esac; done
+echo "$@" > /tmp/mmdebstrap.args
+if [ {rc} = 0 ]; then cp -a /tmp/newroot "$t"; else mkdir -p "$t/boot"; : > "$t/boot/vmlinuz-partial"; fi
+echo "mmdebstrap end"
+exit {rc}
+''')
+        make_rootfs(Path('/tmp/newroot'), KV2, 'two')
+
+    def tearDown(self):
+        subprocess.run(['rm', '-rf', '/tmp/newroot'], check=True)
+
+    def test_leftover_bind_mount_stops_delete(self):
+        for at in ('dev', 'dev/pts', 'mnt/with space'):
+            with self.subTest(at=at):
+                hostns.reset()
+                make_rootfs()
+                self.mmdebstrap(0)
+                s = bind_sentinel(R / at)
+                p = run(LB / '10-rootfs.sh')
+                self.assertTrue(s.exists(), '바인드된 호스트 파일이 지워짐')
+                self.assertFails(p)
+                self.assertTrue((R / f'boot/vmlinuz-{KV1}').exists())
+
+    def test_mmdebstrap_failure(self):
+        make_rootfs()
+        self.mmdebstrap(25)
+        self.assertFails(run(LB / '10-rootfs.sh'))
+        self.assertTrue((R / f'boot/vmlinuz-{KV1}').exists(), '실패했는데 기존 루트가 사라짐')
+
+    def test_success_records_versions(self):
+        make_rootfs()
+        self.mmdebstrap(0)
+        self.assertOk(run(LB / '10-rootfs.sh', env={'GBGO_SNAPSHOT': '20261213T000000Z'}))
+        self.assertTrue((R / f'boot/vmlinuz-{KV2}').exists())
+        self.assertFalse((R / f'boot/vmlinuz-{KV1}').exists())
+        self.assertEqual((B / 'rootfs-packages.tsv').read_text(), 'demo\t1.2-3\tarm64\tinstalled\n')
+        self.assertIn('snapshot.debian.org/archive/debian/20261213T000000Z', Path('/tmp/mmdebstrap.args').read_text())
+        self.assertFails(run(LB / '10-rootfs.sh', env={'GBGO_SNAPSHOT': 'yesterday'}))
+
+
+class Kernel(Base):
+    def setUp(self):
+        super().setUp()
+        make_rootfs()
+        (R / 'etc/apt/sources.list.d').mkdir(parents=True)
+        # 네임스페이스에서는 proc/sysfs/dev 를 걸 수 없어 같은 자리에 빈 tmpfs 를 건다.
+        write_exe(MOCK / 'mount', '#!/bin/sh\nfor a; do t=$a; done\nmkdir -p "$t"\nexec /usr/bin/mount -t tmpfs x "$t"\n')
+
+    def chroot(self, initramfs='exit 0'):
+        write_exe(MOCK / 'chroot', f'''#!/bin/sh
+r=$1; shift 3
+while case "$1" in *=*) true;; *) false;; esac; do shift; done
+c=$1; shift
+case "$c" in
+  apt-get) exit 0 ;;
+  update-initramfs) {initramfs} ;;
+  lsinitramfs) exec /tmp/mock/lsinitramfs "$r$1" ;;
+  *) exit 98 ;;
+esac
+''')
+
+    def left(self):
+        return [m for m in mounts() if m.startswith(str(R))]
+
+    def test_ok(self):
+        self.chroot()
+        self.assertOk(run(LB / '27-bpo-kernel.sh'))
+        self.assertEqual(self.left(), [])
+
+    def test_initramfs_failure(self):
+        self.chroot('echo "E: mkinitramfs failure"; exit 1')
+        self.assertFails(run(LB / '27-bpo-kernel.sh'))
+        self.assertEqual(self.left(), [])
+
+    def test_damaged_initrd(self):
+        f = R / f'boot/initrd.img-{KV1}'
+        self.chroot(f'truncate -s 3000000 {f}')
+        self.assertFails(run(LB / '27-bpo-kernel.sh'))
+
+    def test_signal_releases_mounts(self):
+        self.chroot('kill -TERM $PPID')
+        self.assertFails(run(LB / '27-bpo-kernel.sh'))
+        self.assertEqual(self.left(), [])
+
+
+class Image(Base):
+    def setUp(self):
+        super().setUp()
+        make_rootfs()
+
+    def assertNoImage(self):
+        self.assertFalse((OUT / 'gbgo-live.img').exists(), '실패한 빌드의 이미지가 나옴')
+
+    def test_ok_image_and_records(self):
+        p = run(LB / '30-image.sh')
+        self.assertOk(p)
+        img = OUT / 'gbgo-live.img'
+        want = (OUT / 'gbgo-live.img.sha256').read_text().split()[0]
+        with img.open('rb') as f:
+            self.assertEqual(hashlib.file_digest(f, 'sha256').hexdigest(), want)
+        # 조립된 이미지 안의 파티션을 다시 꺼내 검사한다.
+        subprocess.run(['dd', f'if={img}', 'of=/tmp/root.part', 'bs=1M', 'skip=513', 'conv=sparse', 'status=none'], check=True)
+        subprocess.run(['truncate', '-s', '-1M', '/tmp/root.part'], check=True)
+        r = subprocess.run(['e2fsck', '-fn', '/tmp/root.part'], capture_output=True)
+        self.assertEqual(r.returncode, 0, r.stdout)
+        Path('/tmp/root.part').unlink()
+        self.assertIn('demo\t1.2-3', (OUT / 'gbgo-live.packages.tsv').read_text())
+        self.assertIn(f'image_sha256={want}', (OUT / 'gbgo-live.build.txt').read_text())
+
+    def test_fs_check_failure(self):
+        for tool in ('e2fsck', 'fsck.vfat'):
+            with self.subTest(tool=tool):
+                write_exe(MOCK / tool, '#!/bin/sh\necho "UNEXPECTED INCONSISTENCY"\nexit 4\n')
+                self.assertFails(run(LB / '30-image.sh'))
+                self.assertNoImage()
+                (MOCK / tool).unlink()
+
+    def test_nested_leftover_mount(self):
+        s = bind_sentinel(R / 'dev/pts')
+        self.assertFails(run(LB / '30-image.sh'))
+        self.assertTrue(s.exists())
+        self.assertNoImage()
+
+    def test_damaged_initrd(self):
+        with (R / f'boot/initrd.img-{KV1}').open('r+b') as f:
+            f.truncate(3_000_000)
+        self.assertFails(run(LB / '30-image.sh'))
+        self.assertNoImage()
+
+    def test_copy_corruption(self):
+        write_exe(MOCK / 'cp', '''#!/bin/sh
+/usr/bin/cp "$@" || exit
+for a; do d=$a; done
+case "$d" in */out/gbgo-live.img*) printf X | dd of="$d" bs=1 seek=5000000 conv=notrunc status=none;; esac
+''')
+        self.assertFails(run(LB / '30-image.sh'))
+        self.assertNoImage()
+
+
+class EspPackage(Base):
+    def setUp(self):
+        super().setUp()
+        make_rootfs()
+        e = B / 'esp'
+        (e / 'dtb').mkdir(parents=True)
+        for n in ('vmlinuz', 'initrd.img', 'dtb/lte-full.dtb', 'dtb/safe.dtb'):
+            (e / n).write_text(n)
+
+    def test_package(self):
+        self.assertOk(run(LB / '40-internal-boot.sh'))
+        g = OUT / 'internal-esp/gbgo'
+        subprocess.run(['grub-script-check', str(g / 'grub.cfg')], check=True)
+        subprocess.run(['grub-script-check', str(g / 'grubaa64.efi')], check=True)  # 모의 efi = 내장 구성
+        subprocess.run(['sha256sum', '-c', '--quiet', 'SHA256SUMS'], cwd=g.parent, check=True)
+        one = (g / 'loader-id').read_text()
+        self.assertOk(run(LB / '40-internal-boot.sh'))
+        self.assertEqual((g / 'loader-id').read_text(), one, '같은 입력인데 묶음 이름이 바뀜')
+        (B / 'esp/dtb/safe.dtb').write_text('changed')
+        self.assertOk(run(LB / '40-internal-boot.sh'))
+        self.assertNotEqual((g / 'loader-id').read_text(), one, '내용이 바뀌었는데 묶음 이름이 같음')
+
+    def test_leftover_mount(self):
+        s = bind_sentinel(OUT / 'internal-esp/x')
+        self.assertFails(run(LB / '40-internal-boot.sh'))
+        self.assertTrue(s.exists(), '바인드된 호스트 파일이 지워짐')
+
+
+class Rebuild(Base):
+    def setUp(self):
+        super().setUp()
+        self.steps()
+        B.mkdir(parents=True)
+        OUT.mkdir()
+        (OUT / 'gbgo-live.img.gz').write_text('previous')
+
+    def steps(self, bad=''):
+        for s in ('livebuild/25-diag-staging', 'livebuild/28-device-config', 'livebuild/40-internal-boot', 'scripts/verify-rootfs'):
+            (SRC / f'{s}.sh').write_text(f'exit {int(s.endswith(bad)) if bad else 0}\n')
+        (LB / '30-image.sh').write_text('''
+seq 1 300000 > /root/gbgo-build/gbgo-live.img
+cd /root/gbgo-build && sha256sum gbgo-live.img > /opt/gbgo-remote/out/gbgo-live.img.sha256
+''')
+
+    def test_ok(self):
+        self.assertOk(run(LB / 'rebuild-all.sh'))
+        raw = subprocess.run(['gzip', '-dc', str(OUT / 'gbgo-live.img.gz')], check=True, capture_output=True).stdout
+        self.assertEqual(raw, (B / 'gbgo-live.img').read_bytes())
+        self.assertEqual(int((OUT / 'gbgo-live.img.size').read_text()), len(raw))
+
+    def test_step_failures(self):
+        for s in ('25-diag-staging', '28-device-config', '40-internal-boot', 'verify-rootfs'):
+            with self.subTest(step=s):
+                self.steps(s)
+                self.assertFails(run(LB / 'rebuild-all.sh'))
+                self.assertEqual((OUT / 'gbgo-live.img.gz').read_text(), 'previous')
+
+    def test_gzip_failure_and_truncation(self):
+        for name, body in (('오류 종료', '/usr/bin/gzip "$@" | head -c 5000; exit 1'), ('성공으로 끝난 잘림', '/usr/bin/gzip "$@" | head -c 5000')):
+            with self.subTest(name):
+                write_exe(MOCK / 'gzip', f'#!/bin/sh\ncase "$1" in -1) {body};; *) exec /usr/bin/gzip "$@";; esac\n')
+                self.assertFails(run(LB / 'rebuild-all.sh'))
+                self.assertEqual((OUT / 'gbgo-live.img.gz').read_text(), 'previous', '이전 압축본이 망가짐')
+
+
+class Verify(Base):
+    def test_exit_code(self):
+        make_rootfs()
+        self.assertFails(run(SRC / 'scripts/verify-rootfs.sh'))
+        # 만족하는 항목 하나만 남기면 성공이어야 한다.
+        f = SRC / 'scripts/verify-rootfs.sh'
+        keep = [l for l in f.read_text(encoding='utf-8').split('\n') if not l.startswith('chk "') or '부팅 지뢰' in l]
+        f.write_text('\n'.join(keep), encoding='utf-8')
+        self.assertOk(run(f))
+
+
+if __name__ == '__main__':
+    hostns.enter()
+    unittest.main(verbosity=1)

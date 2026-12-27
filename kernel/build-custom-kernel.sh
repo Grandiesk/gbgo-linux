@@ -142,33 +142,40 @@ sha256sum "$DEB_OUT" | tee "$DEB_OUT.sha256"
 
 # 기존 검증된 내장 ESP 를 복제해 커스텀 커널 시험 패키지(out/internal-esp-custom/) 구성
 if [ -d "$ROOT/out/internal-esp/gbgo" ]; then
-  rm -rf "$OUT_ESP_DIR"
+  . "$ROOT/livebuild/build-lib.sh"
+  safe_rm_tree "$OUT_ESP_DIR"
   mkdir -p "$OUT_ESP_DIR"
   cp -r "$ROOT/out/internal-esp/gbgo" "$OUT_ESP_DIR/gbgo"
   cp -f "$STAGE/boot/vmlinuz-$KREL" "$OUT_ESP_DIR/gbgo/vmlinuz-custom"
   cp -f "$KOUT/arch/arm64/boot/dts/qcom/sc7180-samsung-galaxy-book-go-lte.dtb" "$OUT_ESP_DIR/gbgo/dtb/lte-full.dtb"
   cp -f "$KOUT/arch/arm64/boot/dts/qcom/sc7180-samsung-galaxy-book-go-lte-usbc-test.dtb" "$OUT_ESP_DIR/gbgo/dtb/lte-usbc-test.dtb"
-  cat > "$OUT_ESP_DIR/gbgo/grub.cfg" <<GRUBEOF
-search --no-floppy --file --set=root /gbgo/vmlinuz-custom
+  # 시험 커널은 부트로더 묶음(\gbgo\loader-<id>)에 들어가고, 기존 커널·initrd 쌍은 그대로 복구 항목이 된다.
+  {
+  cat "$ROOT/livebuild/files/grub-pairs.cfg"
+  cat <<GRUBEOF
 set timeout=3
 set default=0
 insmod all_video
 insmod fdt
 
 menuentry "1) Galaxy Book Go LTE — Custom $KREL (Zero-Initrd)" {
-	devicetree /gbgo/dtb/lte-full.dtb
-	linux /gbgo/vmlinuz-custom root=LABEL=GBGO-ROOT rootwait ro clk_ignore_unused pd_ignore_unused msm.transparent_hugepage=0 console=tty0 panic=10 loglevel=4
+	devicetree \${gbgo_loader}/dtb/lte-full.dtb
+	linux \${gbgo_loader}/vmlinuz-custom root=LABEL=GBGO-ROOT rootwait ro clk_ignore_unused pd_ignore_unused msm.transparent_hugepage=0 console=tty0 panic=10 loglevel=4
 }
-menuentry "2) Debian Official Fallback (vmlinuz + initrd.img)" {
-	devicetree /gbgo/dtb/lte-full.dtb
-	linux /gbgo/vmlinuz root=LABEL=GBGO-ROOT rootwait ro clk_ignore_unused pd_ignore_unused msm.transparent_hugepage=0 console=tty0 panic=10 loglevel=4
-	initrd /gbgo/initrd.img
+if [ "\${gen}" -gt 0 ]; then
+menuentry "2) Debian Official Fallback (kernel + initrd pair)" {
+	devicetree \${gbgo_loader}/dtb/lte-full.dtb
+	linux \${kernel} root=LABEL=GBGO-ROOT rootwait ro clk_ignore_unused pd_ignore_unused msm.transparent_hugepage=0 console=tty0 panic=10 loglevel=4 gbgo.pair=\${pair}
+	initrd \${initrd}
 }
+fi
 menuentry "Reboot to Windows" {
 	reboot
 }
 GRUBEOF
-  ( cd "$OUT_ESP_DIR" && find . -type f ! -name SHA256SUMS | sort | while read -r f; do printf '%s  %s\n' "$(sha256sum "$f" | cut -c1-64)" "$f"; done ) > "$OUT_ESP_DIR/SHA256SUMS"
+  } > "$OUT_ESP_DIR/gbgo/grub.cfg"
+  GRUB_MODS=${GRUB_MODS:-/root/gbgo-build/rootfs/usr/lib/grub/arm64-efi}
+  finish_esp_package "$OUT_ESP_DIR" "$GRUB_MODS"
 fi
 
 echo "=== 커스텀 커널 빌드 완료: $DEB_OUT ==="

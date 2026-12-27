@@ -1,36 +1,102 @@
 #!/bin/sh
-# 프로젝트 빠른 검사 — .claude 의 PostToolUse 훅이 Edit/Write 뒤마다 실행
-# 실패하면 exit 2 (훅 규약: stderr 가 Claude 에게 전달됨). 노트북·USB·WSL 은 건드리지 않음.
+# 프로젝트 전체 검사. 실패하면 이유를 stderr 에 적고 exit 2.
+#  - 정적 검사: 문법, 줄끝, 인코딩
+#  - 회귀 시험(tests/): 임시 폴더의 파일, FAT 이미지, 모의 명령만 쓴다. 실제 디스크·USB·ESP·부팅 설정은 건드리지 않고 관리자 권한도 쓰지 않는다.
+#    Linux 시험은 비특권 사용자 네임스페이스에서 돈다. Windows 에서는 WSL 배포판(GBGO_TEST_WSL, 기본 Debian)에 소스를 임시로 풀어 실행한다.
+#    환경이 없어 못 돌린 시험은 SKIP 으로 적는다. GBGO_TEST_STRICT=1 이면 SKIP 도 실패다.
 cd "$(dirname "$0")/.." || exit 2
 err=0
 fail() { echo "FAIL: $*" >&2; err=1; }
 
 # 1) 셸 스크립트 문법 (빌드 단계, 설치 파일, 보조 스크립트)
-for f in livebuild/*.sh scripts/*.sh dts/*.sh kernel/*.sh livebuild/files/gbgo-* livebuild/files/audio/*.sh; do
+for f in livebuild/*.sh livebuild/*.sh.example scripts/*.sh dts/*.sh kernel/*.sh livebuild/files/gbgo-* livebuild/files/audio/*.sh; do
   [ -f "$f" ] || continue
   case "$f" in *.service|*.timer|*.conf) continue ;; esac
-  head -1 "$f" | grep -q '^#!.*sh' || continue
+  case "$f" in */build-lib.sh) ;; *) head -1 "$f" | grep -q '^#!.*sh' || continue ;; esac
   sh -n "$f" 2>/dev/null || fail "sh -n $f"
 done
 
 # 2) 리눅스로 가는 파일은 LF 여야 함 (CRLF 로 실기에서 깨진 적 있음)
-for f in livebuild/*.sh scripts/*.sh kernel/*.sh kernel/*.config livebuild/files/gbgo-* livebuild/files/desktop/* livebuild/files/audio/* livebuild/files/modprobe/* drivers/bq25710/* drivers/ps8743/* drivers/s2mm005/* dts/*.dts; do
+for f in livebuild/*.sh livebuild/*.sh.example scripts/*.sh tests/*.py kernel/*.sh kernel/*.config livebuild/files/*.cfg livebuild/files/gbgo-* livebuild/files/desktop/* livebuild/files/audio/* livebuild/files/modprobe/* drivers/bq25710/* drivers/ps8743/* drivers/s2mm005/* dts/*.dts; do
   [ -f "$f" ] || continue
   grep -q "$(printf '\r')" "$f" && fail "CRLF in $f"
 done
 
 # 3) 노트북 Windows 에서 도는 .ps1 은 UTF-8 BOM 필수 (없으면 PS 5.1 파싱 실패)
-for f in livebuild/*.ps1; do
+for f in livebuild/*.ps1 livebuild/*.ps1.example tests/*.ps1; do
   [ -f "$f" ] || continue
   [ "$(head -c3 "$f" | od -An -tx1 | tr -d ' \n')" = efbbbf ] || fail "no BOM in $f"
 done
 
 # 4) 파이썬 문법 (__pycache__ 생성 없이 ast.parse 검증)
 PY=$(command -v python 2>/dev/null || command -v python3 2>/dev/null)
-for f in livebuild/*.py analysis/*.py; do
+for f in livebuild/*.py tests/*.py analysis/*.py; do
   [ -f "$f" ] || continue
   "$PY" -c 'import ast, sys; ast.parse(open(sys.argv[1], "rb").read(), sys.argv[1])' "$f" 2>/dev/null || fail "py_compile $f"
 done
 
-[ $err = 0 ] && { echo "test.sh: OK"; exit 0; }
+# 5) 회귀 시험. 서로 독립이라 동시에 돌리고 결과만 모은다.
+skipped=0
+skip() { echo "SKIP: $*" >&2; skipped=$((skipped + 1)); }
+T=$(mktemp -d) || exit 2
+trap 'rm -rf "$T"' EXIT
+NEED="python3 unshare mkfs.vfat fsck.vfat mcopy mdel mkfs.ext4 e2fsck sfdisk dtc fdtget grub-script-check grub-editenv dpkg-query"
+# 표준 입력으로 받은 소스를 임시 폴더에 풀고 $1 을 실행하는 스크립트
+RUNNER='d=$(mktemp -d) && trap "rm -rf $d" EXIT && tar -C "$d" -xf - && cd "$d/tests" || exit 1
+export PATH="$PATH:/usr/sbin:/sbin" PYTHONDONTWRITEBYTECODE=1
+eval "$1"'
+PROBE='export PATH="$PATH:/usr/sbin:/sbin"; for c in '$NEED'; do command -v $c >/dev/null || { echo "$c 없음"; exit 1; }; done; unshare -rm true || { echo "사용자 네임스페이스 사용 불가"; exit 1; }'
+case "$(uname -s)" in
+  Linux) on_linux() { sh -c "$@"; } ;;
+  MINGW*|MSYS*) on_linux() { MSYS_NO_PATHCONV=1 wsl.exe -d "${GBGO_TEST_WSL:-Debian}" --exec sh -c "$@"; } ;;
+  *) on_linux() { echo "지원하지 않는 환경"; return 1; } ;;
+esac
+job() { # $1=이름 나머지=명령
+  j=$1; shift
+  # 백그라운드 작업의 표준 입력은 명시하지 않으면 /dev/null 이 된다.
+  { "$@" < "${JOB_IN:-/dev/null}" > "$T/$j.log" 2>&1; echo $? > "$T/$j.rc"; } &
+  jobs_run="$jobs_run $j"
+}
+linux_job() { JOB_IN=$T/src.tar; job "$1" on_linux "$RUNNER" sh "$2"; JOB_IN=; }
+jobs_run=""
+linux=0
+if why=$(on_linux "$PROBE" < /dev/null 2>&1); then
+  linux=1
+  tar --exclude=.git --exclude=./out --exclude=./refs -cf "$T/src.tar" . || fail "소스 묶기"
+  linux_job build "python3 test_build.py"
+  linux_job esp "python3 test_esp.py -k test_update -k test_running -k test_initrd -k test_no_space -k test_bad -k test_old -k test_silent -k enospc -k test_failure"
+  linux_job esp-kill "python3 test_esp.py -k test_kill"
+  linux_job esp-fat "python3 test_esp.py -k test_fat"
+else
+  skip "Linux 빌드·ESP 동기화 시험 — $(printf '%s' "$why" | tr -d '\000\r' | head -1)"
+fi
+if command -v powershell.exe >/dev/null 2>&1 && command -v cygpath >/dev/null 2>&1; then
+  # PowerShell 7 에서 물려받은 모듈 경로가 있으면 Windows PowerShell 이 기본 모듈을 찾지 못한다.
+  ps() { env -u PSModulePath powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$@"; }
+  job flash ps tests/flash.tests.ps1
+  if [ $linux = 1 ]; then
+    mkdir "$T/packages"
+    if on_linux "$RUNNER" sh "python3 make_packages.py" < "$T/src.tar" > "$T/packages.tar" && tar -C "$T/packages" -xf "$T/packages.tar"; then
+      job setup ps tests/setup.tests.ps1 -Packages "$(cygpath -w "$T/packages")" -Python "$(cygpath -w "$PY")"
+    else
+      fail "시험용 ESP 패키지 생성"
+    fi
+  else
+    skip "Windows ESP 설치 시험 — 시험용 패키지를 만들 Linux 환경 없음"
+  fi
+else
+  skip "Windows USB 기록·ESP 설치 시험 — Windows PowerShell 없음"
+fi
+wait
+for j in $jobs_run; do
+  if [ "$(cat "$T/$j.rc" 2>/dev/null)" = 0 ]; then
+    echo "$j: $(tr -d '\r' < "$T/$j.log" | grep -E '^Ran |시험 [0-9]+개' | tail -1)"
+  else
+    tail -60 "$T/$j.log" >&2
+    fail "tests: $j"
+  fi
+done
+[ $skipped = 0 ] || [ "${GBGO_TEST_STRICT:-0}" != 1 ] || fail "건너뛴 시험 $skipped건"
+
+[ $err = 0 ] && { echo "test.sh: OK (건너뜀 $skipped)"; exit 0; }
 exit 2

@@ -1,17 +1,35 @@
 #!/bin/sh
-# 25 -> 28 -> 30 -> 40 연속 실행 + 이미지 gzip, 로그 /root/gbgo-rebuild.log
+# 25 -> 28 -> 30 -> 40 -> 루트 검증 -> 이미지 gzip, 로그 /root/gbgo-rebuild.log
+# 어느 단계든 실패하면 0 이 아닌 코드로 끝난다. 압축본은 다시 풀어 해시가 맞을 때만 이름을 얻는다.
+set -eu
 L=/root/gbgo-rebuild.log
+B=/root/gbgo-build
+SRC=/opt/gbgo-remote
+O=$SRC/out
+. "$SRC/livebuild/build-lib.sh"
 : > "$L"
+fail() { echo "FAILED $1" >> "$L"; die "$1 실패 — 로그 $L"; }
+
 # 기존 rootfs를 재사용한다. 초기 사용자 설정과 backports 커널 설치는 이 반복문에 포함되지 않는다.
-for s in 25-diag-staging 28-device-config 30-image 40-internal-boot; do
+for s in livebuild/25-diag-staging livebuild/28-device-config livebuild/30-image livebuild/40-internal-boot scripts/verify-rootfs; do
   echo "##### $s" >> "$L"
-  if ! sh "/opt/gbgo-remote/livebuild/$s.sh" >> "$L" 2>&1; then echo "FAILED $s" >> "$L"; exit 1; fi
+  sh "$SRC/$s.sh" >> "$L" 2>&1 || fail "$s"
 done
+
 echo "##### gzip" >> "$L"
-O=/opt/gbgo-remote/out
-# 리다이렉션이 기존 압축본을 먼저 비운다. gzip 실패 후에도 마지막 done이 출력될 수 있다.
-gzip -1 -c /root/gbgo-build/gbgo-live.img > "$O/gbgo-live.img.gz"
-stat -c %s /root/gbgo-build/gbgo-live.img > "$O/gbgo-live.img.size"
+IMG=$B/gbgo-live.img
+GZ=$O/gbgo-live.img.gz
+want=$(cut -c1-64 "$O/gbgo-live.img.sha256")
+trap 'rm -f "$GZ.tmp" "$O/gbgo-live.img.size.tmp"' EXIT
+gzip -1 -c "$IMG" > "$GZ.tmp" 2>> "$L" || fail "gzip"
+# 풀어 낸 내용의 해시가 30 단계에서 기록한 값과 같아야 한다. 잘리거나 깨진 압축본은 여기서 걸린다.
+got=$(gzip -dc "$GZ.tmp" 2>> "$L" | sha256sum | cut -c1-64)
+[ "$got" = "$want" ] || fail "gzip 검증"
+stat -c %s "$IMG" > "$O/gbgo-live.img.size.tmp" || fail "크기 기록"
+mv -f "$GZ.tmp" "$GZ" || fail "압축본 배치"
+mv -f "$O/gbgo-live.img.size.tmp" "$O/gbgo-live.img.size" || fail "크기 기록"
 ls -l "$O" >> "$L"
-echo "##### mounts: $(mount | grep -c gbgo-build)" >> "$L"
+
+left=$(mounts_under "$B") || fail "마운트 목록 확인"
+[ -z "$left" ] || { echo "$left" >> "$L"; fail "잔류 마운트"; }
 echo "##### done" >> "$L"

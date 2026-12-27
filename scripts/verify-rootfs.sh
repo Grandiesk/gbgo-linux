@@ -2,8 +2,9 @@
 # 루트FS 및 내장 ESP 산출물 핵심 무결성 검증 (디버깅 지뢰 제거 여부 포함)
 R=/root/gbgo-build/rootfs
 O=/opt/gbgo-remote/out/internal-esp/gbgo
-# FAIL도 echo의 성공 상태로 끝난다. 종료 코드만 보는 자동화에서는 누락을 검출할 수 없다.
-chk() { if eval "$2" >/dev/null 2>&1; then echo "OK   $1"; else echo "FAIL $1"; fi; }
+# 하나라도 실패하면 종료 코드 1.
+bad=0
+chk() { if eval "$2" >/dev/null 2>&1; then echo "OK   $1"; else echo "FAIL $1"; bad=$((bad + 1)); fi; }
 
 chk "부팅 지뢰 제거(netcheck/livelog/diag자동)" "! [ -e $R/etc/systemd/system/timers.target.wants/gbgo-netcheck.timer ] && ! [ -e $R/etc/systemd/system/sysinit.target.wants/gbgo-livelog.service ] && ! [ -e $R/etc/systemd/system/timers.target.wants/gbgo-diag.timer ]"
 chk "gbgo-diag IMEI 마스킹"     "grep -q '<REDACTED>' $R/usr/local/sbin/gbgo-diag"
@@ -29,3 +30,6 @@ chk "bq25710·ps8743 DKMS"     "ls $R/lib/modules/*/updates/dkms/bq25710_charger
 chk "충전 상한 85%"            "grep -q charge_limit=85 $R/etc/modprobe.d/bq25710.conf"
 chk "gbgo-powerlog 타이머"     "[ -L $R/etc/systemd/system/timers.target.wants/gbgo-powerlog.timer ]"
 chk "커널헤더·ESP 자동동기화"  "grep -A2 '^Package: linux-headers-arm64$' $R/var/lib/dpkg/status | grep -q 'install ok installed' && [ -x $R/usr/local/sbin/gbgo-sync-esp ] && [ -x $R/etc/initramfs/post-update.d/99-gbgo-esp ]"
+chk "내장ESP 패키지 해시"        "[ -s $O/loader-id ] && cd $O/.. && sha256sum -c --quiet SHA256SUMS"
+
+[ "$bad" = 0 ] || { echo "실패 $bad개" >&2; exit 1; }

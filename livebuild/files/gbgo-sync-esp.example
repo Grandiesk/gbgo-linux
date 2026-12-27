@@ -1,15 +1,24 @@
 #!/bin/sh
-# 커널/initramfs 갱신 시 내장 UFS ESP(\gbgo\vmlinuz, initrd.img) 자동 동기화
+# 커널/initramfs 갱신 시 내장 UFS ESP(\gbgo\) 자동 동기화
 #  - Authenticode PE 서명 제거 필수(서명된 커널은 이 기기 펌웨어가 즉시 리셋)
-#  - chroot(WSL 이미지 빌드) 및 타 기기에서는 아무것도 하지 않고 종료(0)
-#  - 여러 커널(6.12 + 7.x) 설치 환경에서 항상 최상위 버전만 반영, 구버전은 .prev 보존
-#  - 내장 ESP 여유 공간(~160 MB)을 고려해 vmlinuz / initrd 를 하나씩 스테이징·원자적 교체
+#  - chroot(이미지 빌드) 및 타 기기에서는 아무것도 하지 않고 종료(0)
+#  - 여러 커널 설치 환경에서 항상 최상위 버전만 반영
+#
+# ESP 배치
+#   vmlinuz-<sha256>, initrd-<sha256> : 내용으로 이름 붙인 파일. 한 번 쓰면 고치지 않는다.
+#   pair-a.env, pair-b.env            : 쌍 기록(GRUB 환경 블록 1 KiB). 세대 번호가 큰 유효 기록이 기본 부팅.
+# 지금 부팅한 쌍(gbgo.pair=)은 지우거나 덮어쓰지 않는다. 반대쪽 기록을 무효로 한 뒤 새 파일을 쓰고,
+# 다시 읽어 해시를 확인한 다음에만 새 기록을 만든다. 파일 이름 바꾸기에는 기대지 않는다.
+# 두 쌍이 공유하는 파일(예: 커널은 그대로이고 initrd 만 바뀐 경우)은 한 벌만 둔다.
+# 실패하면 0 이 아닌 코드로 끝나고 부팅 가능한 기존 쌍은 남는다.
 set -eu
+export LC_ALL=C
 
 log() {
   echo "gbgo-sync-esp: $*"
-  command -v logger >/dev/null 2>&1 && logger -t gbgo-sync-esp "$*" || true
+  if command -v logger >/dev/null 2>&1; then logger -t gbgo-sync-esp "$*" || true; fi
 }
+fail() { log "ERROR: $*"; exit 1; }
 
 HOOK_KVER=""
 FORCE_KVER=""
@@ -32,6 +41,7 @@ fi
 
 BOOT_DIR=${GBGO_BOOT_DIR:-/boot}
 PE_STRIP=${GBGO_PE_STRIP:-/usr/local/sbin/gbgo-pe-strip}
+CMDLINE=${GBGO_CMDLINE:-/proc/cmdline}
 
 LATEST_KV=$(ls "$BOOT_DIR" 2>/dev/null | sed -n 's/^vmlinuz-//p' | sort -V | tail -1)
 [ -n "$LATEST_KV" ] || { log "skip: no vmlinuz in $BOOT_DIR"; exit 0; }
@@ -39,7 +49,7 @@ LATEST_KV=$(ls "$BOOT_DIR" 2>/dev/null | sed -n 's/^vmlinuz-//p' | sort -V | tai
 if [ -n "$FORCE_KVER" ]; then
   KV="$FORCE_KVER"
 else
-  # update-initramfs -k all 등이 구버전(6.12 등)에 대해 호출한 경우 무시
+  # update-initramfs -k all 등이 구버전에 대해 호출한 경우 무시
   if [ -n "$HOOK_KVER" ] && [ "$HOOK_KVER" != "$LATEST_KV" ]; then
     exit 0
   fi
@@ -48,21 +58,37 @@ fi
 
 VMLINUZ="$BOOT_DIR/vmlinuz-$KV"
 INITRD="$BOOT_DIR/initrd.img-$KV"
-[ -s "$VMLINUZ" ] && [ -s "$INITRD" ] || { log "skip: $KV vmlinuz/initrd not ready"; exit 0; }
-[ -f "$PE_STRIP" ] || { log "ERROR: $PE_STRIP missing"; exit 0; }
+if [ ! -s "$VMLINUZ" ] || [ ! -s "$INITRD" ]; then
+  [ -z "$FORCE_KVER" ] || fail "$KV vmlinuz/initrd not found"
+  log "skip: $KV vmlinuz/initrd not ready"
+  exit 0
+fi
+[ -f "$PE_STRIP" ] || fail "$PE_STRIP missing"
 
 MNT=""
 OWN_MNT=0
+NEW_FILES=""
 WORK=$(mktemp -d /tmp/gbgo-sync.XXXXXX)
 cleanup() {
+  rc=$?
+  trap - EXIT
+  # 기록에 올리지 못한 새 파일은 부팅에 쓰이지 않으므로 공간만 돌려준다.
+  for f in $NEW_FILES; do rm -f "$G/$f" || true; done
   rm -rf "$WORK"
-  if [ "$OWN_MNT" = 1 ] && [ -n "$MNT" ]; then
-    sync
-    umount "$MNT" 2>/dev/null || true
-    rmdir "$MNT" 2>/dev/null || true
+  if [ "$OWN_MNT" = 1 ]; then
+    if umount "$MNT"; then
+      rmdir "$MNT" || true
+    else
+      log "ERROR: failed to unmount $MNT"
+      [ "$rc" != 0 ] || rc=1
+    fi
   fi
+  exit "$rc"
 }
 trap cleanup EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 if [ -n "${GBGO_ESP_DIR:-}" ]; then
   MNT="$GBGO_ESP_DIR"
@@ -74,102 +100,143 @@ else
     MNT=$(mktemp -d /run/gbgo-esp.XXXXXX)
     if ! mount -t vfat "$DEV" "$MNT"; then
       rmdir "$MNT" 2>/dev/null || true
-      log "skip: failed to mount $DEV"
-      exit 0
+      fail "failed to mount $DEV"
     fi
     OWN_MNT=1
   fi
 fi
 
 # 내장 Windows ESP + \gbgo\ 구조 이중 검증
-if [ ! -d "$MNT/EFI/Microsoft" ] || [ ! -f "$MNT/gbgo/grub.cfg" ]; then
+if [ ! -d "$MNT/EFI/Microsoft" ] || [ ! -d "$MNT/gbgo" ]; then
   log "skip: $MNT is not Galaxy Book Go internal ESP"
   exit 0
 fi
 
 G="$MNT/gbgo"
-python3 "$PE_STRIP" "$VMLINUZ" "$WORK/vmlinuz.stripped" >/dev/null
+have_loader=0
+for f in "$G"/loader-*/grub.cfg; do
+  if [ -s "$f" ]; then have_loader=1; fi
+done
+# 쌍 기록을 모르는 예전 부트로더에 새 파일을 써도 부팅에 쓰이지 않는다.
+[ "$have_loader" = 1 ] || fail "ESP has the old layout; run setup-onetime-boot from Windows first (nothing changed)"
 
-vsize=$(stat -c %s "$WORK/vmlinuz.stripped")
-isize=$(stat -c %s "$INITRD")
-magic=$(head -c2 "$WORK/vmlinuz.stripped" | od -An -tx1 | tr -d ' \n')
+sha() { sha256sum < "$1" | cut -c1-64; }
+
+# --- 새 쌍 준비와 검사 (ESP 를 건드리기 전) ---
+python3 "$PE_STRIP" "$VMLINUZ" "$WORK/vmlinuz" >/dev/null || fail "PE signature strip failed: $VMLINUZ"
+cp "$INITRD" "$WORK/initrd" || fail "cannot read $INITRD"
+vsize=$(stat -c %s "$WORK/vmlinuz")
+isize=$(stat -c %s "$WORK/initrd")
+magic=$(head -c2 "$WORK/vmlinuz" | od -An -tx1 | tr -d ' \n')
 if [ "$magic" != "4d5a" ] || [ "$vsize" -lt 4000000 ] || [ "$isize" -lt 4000000 ]; then
-  log "ERROR: sanity check failed (magic=$magic vsize=$vsize isize=$isize)"
-  exit 0
+  fail "sanity check failed (magic=$magic vsize=$vsize isize=$isize)"
 fi
+# 끝까지 풀리는지, 같은 릴리스의 모듈이 들어 있는지 확인한다.
+lsinitramfs "$WORK/initrd" > "$WORK/initrd.list" || fail "initrd is damaged: $INITRD"
+grep -Fq "lib/modules/$KV/" "$WORK/initrd.list" || fail "initrd has no modules for $KV"
 
-new_vh=$(sha256sum "$WORK/vmlinuz.stripped" | cut -c1-64)
-new_ih=$(sha256sum "$INITRD" | cut -c1-64)
-cur_vh=$( [ -f "$G/vmlinuz" ] && sha256sum "$G/vmlinuz" | cut -c1-64 || echo none )
-cur_ih=$( [ -f "$G/initrd.img" ] && sha256sum "$G/initrd.img" | cut -c1-64 || echo none )
-cur_kv=$(cat "$G/kernel-version.txt" 2>/dev/null || echo "")
+NEW_K=vmlinuz-$(sha "$WORK/vmlinuz")
+NEW_I=initrd-$(sha "$WORK/initrd")
 
-if [ "$new_vh" = "$cur_vh" ] && [ "$new_ih" = "$cur_ih" ] && [ "$cur_kv" = "$KV" ]; then
+# --- 현재 상태 ---
+rec_get() { # $1=기록 파일 $2=변수
+  sed -n "s/^$2=//p" "$1" | head -1
+}
+is_name() { printf '%s\n' "$1" | grep -Eq "^$2-[0-9a-f]{64}\$"; }
+intact() { [ -f "$G/$1" ] && [ "$(sha "$G/$1")" = "${1##*-}" ]; }
+# 기록 $1 을 읽어 gen/k/i 를 채운다. 두 파일 해시까지 맞아야 성공.
+load_pair() {
+  gen=0; k=""; i=""
+  f="$G/pair-$1.env"
+  [ -f "$f" ] || return 1
+  [ "$(head -c 24 "$f" | tr -d '\0')" = "# GRUB Environment Block" ] || return 1
+  g=$(rec_get "$f" gbgo_gen)
+  printf '%s\n' "$g" | grep -Eq '^[1-9][0-9]{0,8}$' || return 1
+  gen=$g
+  k=$(rec_get "$f" gbgo_kernel)
+  i=$(rec_get "$f" gbgo_initrd)
+  is_name "$k" vmlinuz && is_name "$i" initrd && intact "$k" && intact "$i"
+}
+ok_a=1; load_pair a || ok_a=0
+gen_a=$gen k_a=$k i_a=$i
+ok_b=1; load_pair b || ok_b=0
+gen_b=$gen k_b=$k i_b=$i
+
+booted=$(tr ' ' '\n' < "$CMDLINE" | sed -n 's/^gbgo\.pair=\([ab]\)$/\1/p' | tail -1)
+
+if [ "$gen_b" -gt "$gen_a" ]; then newest=b; else newest=a; fi
+if [ "$newest" = b ]; then new_ok=$ok_b k=$k_b i=$i_b; else new_ok=$ok_a k=$k_a i=$i_a; fi
+if [ "$new_ok" = 1 ] && [ "$k" = "$NEW_K" ] && [ "$i" = "$NEW_I" ]; then
   log "already up-to-date ($KV)"
   exit 0
 fi
 
-# 커널 버전이 바뀔 때(또는 .prev 가 아직 없을 때)만 직전 정상 부팅본을 .prev 로 회전
-rotate=0
-if [ -s "$G/vmlinuz" ] && [ -s "$G/initrd.img" ]; then
-  if [ ! -s "$G/vmlinuz.prev" ] || { [ -n "$cur_kv" ] && [ "$cur_kv" != "$KV" ]; }; then
-    rotate=1
-  fi
+# 보호할 쌍: 부팅에 성공해 지금 실행 중인 쌍, 알 수 없으면 가장 새 유효 쌍
+if [ "$booted" = a ] && [ "$ok_a" = 1 ]; then keep=a
+elif [ "$booted" = b ] && [ "$ok_b" = 1 ]; then keep=b
+elif [ "$new_ok" = 1 ]; then keep=$newest
+elif [ "$ok_a" = 1 ]; then keep=a
+elif [ "$ok_b" = 1 ]; then keep=b
+else fail "no intact kernel/initrd pair on ESP; reinstall from Windows (nothing changed)"
 fi
+if [ "$keep" = a ]; then target=b keep_k=$k_a keep_i=$i_a; else target=a keep_k=$k_b keep_i=$i_b; fi
+if [ "$gen_a" -gt "$gen_b" ]; then new_gen=$((gen_a + 1)); else new_gen=$((gen_b + 1)); fi
 
-# 회전 시 기존 .prev 가 이미 있으면 먼저 비워 스테이징 여유 확보(현 vmlinuz/initrd 가 새 .prev 가 됨)
-# 내장 260 MiB ESP 에 Windows/펌웨어 점유량이 커서 두 벌(active + .prev) 동시 보관이 불가능하면 .prev 회전을 생략하고 현 커널을 제자리 갱신
-# 주의: 여유 공간 판정보다 .prev 삭제가 먼저다. 회전을 포기해도 이전 복구본은 돌아오지 않는다.
-if [ "$rotate" = 1 ]; then
-  rm -f "$G/vmlinuz.prev" "$G/initrd.img.prev"
-  need_kb=$(( (vsize + isize) / 1024 + 2048 ))
-  avail_kb=$(df -Pk "$MNT" | awk 'NR==2 {print $4}')
-  if [ -n "$avail_kb" ] && [ "$avail_kb" -lt "$need_kb" ]; then
-    log "notice: ESP space tight for .prev copy (avail=${avail_kb}K < need=${need_kb}K); updating active kernel in-place"
-    rotate=0
+# --- 공간 검사 (지우기 전) ---
+need_kb=2048
+for p in "$NEW_K:$vsize" "$NEW_I:$isize"; do
+  if ! intact "${p%%:*}"; then need_kb=$((need_kb + ${p#*:} / 1024 + 1)); fi
+done
+STALE=""
+free_kb=$(df -Pk "$MNT" | awk 'NR==2 {print $4}')
+[ -n "$free_kb" ] || fail "cannot read free space of $MNT"
+for f in "$G"/vmlinuz-* "$G"/initrd-*; do
+  [ -f "$f" ] || continue
+  n=${f##*/}
+  is_name "$n" vmlinuz || is_name "$n" initrd || continue
+  if [ "$n" = "$keep_k" ] || [ "$n" = "$keep_i" ]; then continue; fi
+  if [ "$n" = "$NEW_K" ] || [ "$n" = "$NEW_I" ]; then
+    if intact "$n"; then continue; fi
   fi
-fi
+  STALE="$STALE $n"
+  free_kb=$((free_kb + $(du -k "$f" | cut -f1)))
+done
+[ "$free_kb" -ge "$need_kb" ] || \
+  fail "not enough ESP space for $KV (need ${need_kb}K, usable ${free_kb}K); existing pairs unchanged"
 
-stage_replace() { # $1=src $2=dst_name $3=expected_size
-  src_f=$1; name=$2; exp_sz=$3
-  avail=$(df -Pk "$MNT" | awk 'NR==2 {print $4}')
-  need=$(( exp_sz / 1024 + 2048 ))
-  if [ "$rotate" = 1 ] || [ "${avail:-0}" -ge "$need" ]; then
-    cp -f "$src_f" "$G/$name.new"
-    sync
-    [ "$(stat -c %s "$G/$name.new")" = "$exp_sz" ] || { rm -f "$G/$name.new"; log "ERROR: short write $name"; exit 0; }
-    [ "$rotate" = 1 ] && [ -s "$G/$name" ] && mv -f "$G/$name" "$G/$name.prev"
-    mv -f "$G/$name.new" "$G/$name"
-  else
-    # 동일 버전 재갱신(260 MiB ESP 에서 .prev 보유 중 여유 ~35 MiB): .prev 가 이미 보존돼 있으므로 기존 본문 비우고 기록
-    old_sz=$( [ -f "$G/$name" ] && stat -c %s "$G/$name" || echo 0 )
-    if [ $(( ${avail:-0} + old_sz / 1024 )) -lt "$need" ]; then
-      log "ERROR: insufficient space for $name (avail=${avail}K)"
-      exit 0
-    fi
-    rm -f "$G/$name"
-    cp -f "$src_f" "$G/$name"
-    sync
-    [ "$(stat -c %s "$G/$name")" = "$exp_sz" ] || { log "ERROR: short write $name"; exit 0; }
-  fi
+# --- 교체 ---
+esp_sync() { sync -f "$G" || fail "sync failed"; }
+
+# 1) 덮어쓸 쪽 기록을 먼저 확실히 없앤다. 그 뒤에야 그 쌍의 파일을 지울 수 있다.
+rm -f "$G/pair-$target.env" || fail "cannot invalidate pair $target"
+esp_sync
+for n in $STALE; do rm -f "$G/$n" || fail "cannot remove $n"; done
+
+# 2) 새 파일 기록
+put() { # $1=원본 $2=이름
+  if intact "$2"; then return 0; fi
+  NEW_FILES="$NEW_FILES $2"
+  cp "$1" "$G/$2" || fail "copy failed: $2"
 }
+put "$WORK/vmlinuz" "$NEW_K"
+put "$WORK/initrd" "$NEW_I"
+esp_sync
 
-# 두 파일은 따로 교체한다. 두 번째 복사가 실패하면 커널과 initrd 버전이 갈리고 복구 메뉴도 사라질 수 있다.
-# 1) vmlinuz 스테이징 및 교체
-if [ "$new_vh" != "$cur_vh" ] || [ "$rotate" = 1 ]; then
-  stage_replace "$WORK/vmlinuz.stripped" "vmlinuz" "$vsize"
-fi
+# 3) 페이지 캐시를 비우고 다시 읽어 쌍 전체를 확인
+for n in "$NEW_K" "$NEW_I"; do
+  dd if="$G/$n" iflag=nocache count=0 status=none || true
+  intact "$n" || fail "verification failed: $n"
+done
 
-# 2) initrd.img 스테이징 및 교체
-if [ "$new_ih" != "$cur_ih" ] || [ "$rotate" = 1 ]; then
-  stage_replace "$INITRD" "initrd.img" "$isize"
+# 4) 기록을 만들어 전환. 도중에 끊겨 기록이 깨지면 GRUB 은 보호한 쌍을 쓴다.
+{
+  printf '# GRUB Environment Block\ngbgo_gen=%s\ngbgo_kernel=%s\ngbgo_initrd=%s\ngbgo_kver=%s\n' \
+    "$new_gen" "$NEW_K" "$NEW_I" "$KV"
+  head -c 1024 /dev/zero | tr '\0' '#'
+} | head -c 1024 > "$WORK/pair.env"
+if ! cp "$WORK/pair.env" "$G/pair-$target.env" || ! sync -f "$G" || ! cmp -s "$WORK/pair.env" "$G/pair-$target.env"; then
+  rm -f "$G/pair-$target.env" || true
+  fail "cannot write pair record $target"
 fi
-
-prev_note="kept"
-if [ "$rotate" = 1 ]; then
-  [ -n "$cur_kv" ] && printf '%s\n' "$cur_kv" > "$G/kernel-version.prev.txt"
-  prev_note="rotated(${cur_kv:-unknown})"
-fi
-printf '%s\n' "$KV" > "$G/kernel-version.txt"
-sync
-log "synced $KV to internal ESP (prev=$prev_note, vmlinuz=$(printf '%.12s' "$new_vh"))"
+NEW_FILES=""
+log "synced $KV to internal ESP (pair $target gen $new_gen; pair $keep kept)"
