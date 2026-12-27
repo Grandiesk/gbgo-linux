@@ -1,0 +1,175 @@
+#!/bin/sh
+# 커널/initramfs 갱신 시 내장 UFS ESP(\gbgo\vmlinuz, initrd.img) 자동 동기화
+#  - Authenticode PE 서명 제거 필수(서명된 커널은 이 기기 펌웨어가 즉시 리셋)
+#  - chroot(WSL 이미지 빌드) 및 타 기기에서는 아무것도 하지 않고 종료(0)
+#  - 여러 커널(6.12 + 7.x) 설치 환경에서 항상 최상위 버전만 반영, 구버전은 .prev 보존
+#  - 내장 ESP 여유 공간(~160 MB)을 고려해 vmlinuz / initrd 를 하나씩 스테이징·원자적 교체
+set -eu
+
+log() {
+  echo "gbgo-sync-esp: $*"
+  command -v logger >/dev/null 2>&1 && logger -t gbgo-sync-esp "$*" || true
+}
+
+HOOK_KVER=""
+FORCE_KVER=""
+if [ "${1:-}" = "--hook" ]; then
+  HOOK_KVER="${2:-}"
+elif [ -n "${1:-}" ]; then
+  FORCE_KVER="$1"
+fi
+
+if [ "${GBGO_SYNC_TEST:-0}" != "1" ]; then
+  # 1) chroot 내부(livebuild)에서는 절대 실행하지 않음
+  root_id=$(stat -c %d:%i / 2>/dev/null || echo x)
+  init_id=$(stat -c %d:%i /proc/1/root/. 2>/dev/null || echo y)
+  [ "$root_id" = "$init_id" ] || exit 0
+
+  # 2) Galaxy Book Go 실기 DT 확인
+  [ -r /proc/device-tree/compatible ] || exit 0
+  tr '\0' '\n' < /proc/device-tree/compatible | grep -q '^samsung,galaxy-book-go' || exit 0
+fi
+
+BOOT_DIR=${GBGO_BOOT_DIR:-/boot}
+PE_STRIP=${GBGO_PE_STRIP:-/usr/local/sbin/gbgo-pe-strip}
+
+LATEST_KV=$(ls "$BOOT_DIR" 2>/dev/null | sed -n 's/^vmlinuz-//p' | sort -V | tail -1)
+[ -n "$LATEST_KV" ] || { log "skip: no vmlinuz in $BOOT_DIR"; exit 0; }
+
+if [ -n "$FORCE_KVER" ]; then
+  KV="$FORCE_KVER"
+else
+  # update-initramfs -k all 등이 구버전(6.12 등)에 대해 호출한 경우 무시
+  if [ -n "$HOOK_KVER" ] && [ "$HOOK_KVER" != "$LATEST_KV" ]; then
+    exit 0
+  fi
+  KV="$LATEST_KV"
+fi
+
+VMLINUZ="$BOOT_DIR/vmlinuz-$KV"
+INITRD="$BOOT_DIR/initrd.img-$KV"
+[ -s "$VMLINUZ" ] && [ -s "$INITRD" ] || { log "skip: $KV vmlinuz/initrd not ready"; exit 0; }
+[ -f "$PE_STRIP" ] || { log "ERROR: $PE_STRIP missing"; exit 0; }
+
+MNT=""
+OWN_MNT=0
+WORK=$(mktemp -d /tmp/gbgo-sync.XXXXXX)
+cleanup() {
+  rm -rf "$WORK"
+  if [ "$OWN_MNT" = 1 ] && [ -n "$MNT" ]; then
+    sync
+    umount "$MNT" 2>/dev/null || true
+    rmdir "$MNT" 2>/dev/null || true
+  fi
+}
+trap cleanup EXIT
+
+if [ -n "${GBGO_ESP_DIR:-}" ]; then
+  MNT="$GBGO_ESP_DIR"
+else
+  DEV=/dev/disk/by-label/SYSTEM
+  [ -b "$DEV" ] || { log "skip: $DEV not present"; exit 0; }
+  MNT=$(findmnt -rn -S "$DEV" -o TARGET 2>/dev/null | head -1 || true)
+  if [ -z "$MNT" ]; then
+    MNT=$(mktemp -d /run/gbgo-esp.XXXXXX)
+    if ! mount -t vfat "$DEV" "$MNT"; then
+      rmdir "$MNT" 2>/dev/null || true
+      log "skip: failed to mount $DEV"
+      exit 0
+    fi
+    OWN_MNT=1
+  fi
+fi
+
+# 내장 Windows ESP + \gbgo\ 구조 이중 검증
+if [ ! -d "$MNT/EFI/Microsoft" ] || [ ! -f "$MNT/gbgo/grub.cfg" ]; then
+  log "skip: $MNT is not Galaxy Book Go internal ESP"
+  exit 0
+fi
+
+G="$MNT/gbgo"
+python3 "$PE_STRIP" "$VMLINUZ" "$WORK/vmlinuz.stripped" >/dev/null
+
+vsize=$(stat -c %s "$WORK/vmlinuz.stripped")
+isize=$(stat -c %s "$INITRD")
+magic=$(head -c2 "$WORK/vmlinuz.stripped" | od -An -tx1 | tr -d ' \n')
+if [ "$magic" != "4d5a" ] || [ "$vsize" -lt 4000000 ] || [ "$isize" -lt 4000000 ]; then
+  log "ERROR: sanity check failed (magic=$magic vsize=$vsize isize=$isize)"
+  exit 0
+fi
+
+new_vh=$(sha256sum "$WORK/vmlinuz.stripped" | cut -c1-64)
+new_ih=$(sha256sum "$INITRD" | cut -c1-64)
+cur_vh=$( [ -f "$G/vmlinuz" ] && sha256sum "$G/vmlinuz" | cut -c1-64 || echo none )
+cur_ih=$( [ -f "$G/initrd.img" ] && sha256sum "$G/initrd.img" | cut -c1-64 || echo none )
+cur_kv=$(cat "$G/kernel-version.txt" 2>/dev/null || echo "")
+
+if [ "$new_vh" = "$cur_vh" ] && [ "$new_ih" = "$cur_ih" ] && [ "$cur_kv" = "$KV" ]; then
+  log "already up-to-date ($KV)"
+  exit 0
+fi
+
+# 커널 버전이 바뀔 때(또는 .prev 가 아직 없을 때)만 직전 정상 부팅본을 .prev 로 회전
+rotate=0
+if [ -s "$G/vmlinuz" ] && [ -s "$G/initrd.img" ]; then
+  if [ ! -s "$G/vmlinuz.prev" ] || { [ -n "$cur_kv" ] && [ "$cur_kv" != "$KV" ]; }; then
+    rotate=1
+  fi
+fi
+
+# 회전 시 기존 .prev 가 이미 있으면 먼저 비워 스테이징 여유 확보(현 vmlinuz/initrd 가 새 .prev 가 됨)
+# 내장 260 MiB ESP 에 Windows/펌웨어 점유량이 커서 두 벌(active + .prev) 동시 보관이 불가능하면 .prev 회전을 생략하고 현 커널을 제자리 갱신
+# 주의: 여유 공간 판정보다 .prev 삭제가 먼저다. 회전을 포기해도 이전 복구본은 돌아오지 않는다.
+if [ "$rotate" = 1 ]; then
+  rm -f "$G/vmlinuz.prev" "$G/initrd.img.prev"
+  need_kb=$(( (vsize + isize) / 1024 + 2048 ))
+  avail_kb=$(df -Pk "$MNT" | awk 'NR==2 {print $4}')
+  if [ -n "$avail_kb" ] && [ "$avail_kb" -lt "$need_kb" ]; then
+    log "notice: ESP space tight for .prev copy (avail=${avail_kb}K < need=${need_kb}K); updating active kernel in-place"
+    rotate=0
+  fi
+fi
+
+stage_replace() { # $1=src $2=dst_name $3=expected_size
+  src_f=$1; name=$2; exp_sz=$3
+  avail=$(df -Pk "$MNT" | awk 'NR==2 {print $4}')
+  need=$(( exp_sz / 1024 + 2048 ))
+  if [ "$rotate" = 1 ] || [ "${avail:-0}" -ge "$need" ]; then
+    cp -f "$src_f" "$G/$name.new"
+    sync
+    [ "$(stat -c %s "$G/$name.new")" = "$exp_sz" ] || { rm -f "$G/$name.new"; log "ERROR: short write $name"; exit 0; }
+    [ "$rotate" = 1 ] && [ -s "$G/$name" ] && mv -f "$G/$name" "$G/$name.prev"
+    mv -f "$G/$name.new" "$G/$name"
+  else
+    # 동일 버전 재갱신(260 MiB ESP 에서 .prev 보유 중 여유 ~35 MiB): .prev 가 이미 보존돼 있으므로 기존 본문 비우고 기록
+    old_sz=$( [ -f "$G/$name" ] && stat -c %s "$G/$name" || echo 0 )
+    if [ $(( ${avail:-0} + old_sz / 1024 )) -lt "$need" ]; then
+      log "ERROR: insufficient space for $name (avail=${avail}K)"
+      exit 0
+    fi
+    rm -f "$G/$name"
+    cp -f "$src_f" "$G/$name"
+    sync
+    [ "$(stat -c %s "$G/$name")" = "$exp_sz" ] || { log "ERROR: short write $name"; exit 0; }
+  fi
+}
+
+# 두 파일은 따로 교체한다. 두 번째 복사가 실패하면 커널과 initrd 버전이 갈리고 복구 메뉴도 사라질 수 있다.
+# 1) vmlinuz 스테이징 및 교체
+if [ "$new_vh" != "$cur_vh" ] || [ "$rotate" = 1 ]; then
+  stage_replace "$WORK/vmlinuz.stripped" "vmlinuz" "$vsize"
+fi
+
+# 2) initrd.img 스테이징 및 교체
+if [ "$new_ih" != "$cur_ih" ] || [ "$rotate" = 1 ]; then
+  stage_replace "$INITRD" "initrd.img" "$isize"
+fi
+
+prev_note="kept"
+if [ "$rotate" = 1 ]; then
+  [ -n "$cur_kv" ] && printf '%s\n' "$cur_kv" > "$G/kernel-version.prev.txt"
+  prev_note="rotated(${cur_kv:-unknown})"
+fi
+printf '%s\n' "$KV" > "$G/kernel-version.txt"
+sync
+log "synced $KV to internal ESP (prev=$prev_note, vmlinuz=$(printf '%.12s' "$new_vh"))"

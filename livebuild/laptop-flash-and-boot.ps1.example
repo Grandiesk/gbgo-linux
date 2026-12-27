@@ -1,0 +1,124 @@
+﻿# 검토용 예시. 실제 장치에서 실행 금지. 디스크 기록 또는 ESP 삭제가 발생한다.
+# 노트북(Windows)에서 SYSTEM 예약작업으로 실행:
+#  1) gbgo-live.img.gz 를 풀면서 시험 USB 에 원시 기록 (GPT 1 MiB 는 마지막에)
+#  2) 다시 읽어 SHA256 대조 — 실패하면 여기서 중단(재부팅 안 함)
+#  3) setup-onetime-boot.ps1 로 내장 ESP 갱신 + 1회 부팅 설정 후 즉시 재부팅
+$ErrorActionPreference = 'Stop'
+$T = 'C:\Example\gbgo-tools'
+$Gz = "$T\gbgo-live.img.gz"
+$Log = "$T\flash.log"
+function L($m) { Add-Content -Path $Log -Value ("{0}  {1}" -f (Get-Date -Format 'HH:mm:ss'), $m) -Encoding UTF8 }
+Set-Content -Path $Log -Value '' -Encoding UTF8
+# 이 기기는 Modern Standby 뿐 — 화면이 꺼지면(충전 중 10분) 연결된 대기로 들어감.
+# 기록 동안 시스템·화면 유지 요청 (ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED), 프로세스 종료 시 자동 해제
+Add-Type -Name Pwr -Namespace Gbgo -MemberDefinition '[DllImport("kernel32.dll")] public static extern uint SetThreadExecutionState(uint f);'
+[void][Gbgo.Pwr]::SetThreadExecutionState([uint32]2147483651)
+try {
+    $expect = (Get-Content "$T\gbgo-live.img.sha256" -Raw).Split(' ')[0].Trim().ToLower()
+    $len = [long](Get-Content "$T\gbgo-live.img.size" -Raw).Trim()
+
+    # 같은 모델과 용량의 다른 USB 하나도 이 조건을 통과한다. 고유 ID 확인 절차가 없어 다른 디스크를 지울 수 있다.
+    $d = Get-Disk | Where-Object { $_.BusType -eq 'USB' -and $_.FriendlyName -eq 'EXAMPLE-NOT-A-DEVICE' -and [math]::Round($_.Size / 1GB, 1) -eq 29.3 }
+    if (@($d).Count -ne 1) { throw "시험 USB 를 정확히 하나 찾지 못함 ($(@($d).Count))" }
+    if ($d.IsBoot -or $d.IsSystem) { throw '부팅/시스템 디스크임' }
+    $n = $d.Number
+    L "대상 디스크 $n $($d.FriendlyName) $([math]::Round($d.Size/1GB,1))GB, 이미지 $len bytes"
+
+    Add-Type -TypeDefinition @"
+using System; using System.IO; using System.Runtime.InteropServices; using Microsoft.Win32.SafeHandles;
+public static class Raw {
+  [DllImport("kernel32.dll", SetLastError=true, CharSet=CharSet.Unicode)]
+  static extern SafeFileHandle CreateFile(string n, uint a, uint s, IntPtr sa, uint c, uint f, IntPtr t);
+  public static FileStream Open(int disk, bool write) {
+    uint acc = write ? 0xC0000000u : 0x80000000u;
+    var h = CreateFile(@"\\.\PhysicalDrive" + disk, acc, 3u, IntPtr.Zero, 3u, write ? 0x80000000u : 0u, IntPtr.Zero);
+    if (h.IsInvalid) throw new IOException("open fail err=" + Marshal.GetLastWin32Error());
+    return new FileStream(h, write ? FileAccess.ReadWrite : FileAccess.Read, 1 << 22, false);
+  }
+  [DllImport("kernel32.dll", SetLastError=true)]
+  static extern bool DeviceIoControl(SafeFileHandle h, uint code, IntPtr inb, int insz, IntPtr outb, int outsz, out int ret, IntPtr ov);
+  // 볼륨 잠금 + 분리. 반환 핸들은 기록이 끝날 때까지 열어 둔다.
+  public static SafeFileHandle LockDismount(string volPath) {
+    var h = CreateFile(volPath, 0xC0000000u, 3u, IntPtr.Zero, 3u, 0u, IntPtr.Zero);
+    if (h.IsInvalid) throw new IOException("volume open fail " + volPath + " err=" + Marshal.GetLastWin32Error());
+    int r;
+    if (!DeviceIoControl(h, 0x90018, IntPtr.Zero, 0, IntPtr.Zero, 0, out r, IntPtr.Zero)) throw new IOException("lock fail err=" + Marshal.GetLastWin32Error());
+    if (!DeviceIoControl(h, 0x90020, IntPtr.Zero, 0, IntPtr.Zero, 0, out r, IntPtr.Zero)) throw new IOException("dismount fail err=" + Marshal.GetLastWin32Error());
+    return h;
+  }
+  public static byte[] ReadFull(Stream s, int count) {
+    var b = new byte[count]; int o = 0;
+    while (o < count) { int r = s.Read(b, o, count - o); if (r <= 0) break; o += r; }
+    if (o != count) Array.Resize(ref b, o);
+    return b;
+  }
+}
+"@
+    # Clear-Disk 는 이 노트북에서 BSOD(0x3B)를 일으켰다 -> 볼륨만 잠그고 분리한 뒤 원시 기록
+    $locks = @()
+    foreach ($part in @(Get-Partition -DiskNumber $n -ErrorAction SilentlyContinue)) {
+        $v = $part | Get-Volume -ErrorAction SilentlyContinue
+        if ($v -and $v.Path) {
+            $vp = $v.Path.TrimEnd('\') -replace '^\\\\\?\\', '\\.\'
+            $locks += [Raw]::LockDismount($vp)
+            L "볼륨 잠금/분리: $vp"
+        }
+    }
+    L "잠근 볼륨 $($locks.Count)개"
+
+    $head = 1048576
+    $in = New-Object IO.Compression.GZipStream([IO.File]::OpenRead($Gz), [IO.Compression.CompressionMode]::Decompress)
+    $out = [Raw]::Open($n, $true)
+    try {
+        $hb = [Raw]::ReadFull($in, $head)
+        # 여기서 기존 파티션 정보가 사라진다. 뒤의 해시 검사는 오기록이나 손상된 입력으로 인한 삭제를 막지 못한다.
+        $out.Position = 0; $out.Write((New-Object byte[] $head), 0, $head)
+        $out.Position = $head
+        $done = [long]$head; $sw = [Diagnostics.Stopwatch]::StartNew(); $last = 0
+        while ($done -lt $len) {
+            $chunk = [Raw]::ReadFull($in, 4194304)
+            if ($chunk.Length -eq 0) { break }
+            $w = $chunk.Length
+            if ($w % 512 -ne 0) { throw "청크 크기 오류 $w" }
+            $out.Write($chunk, 0, $w); $done += $w
+            if ($sw.Elapsed.TotalSeconds - $last -ge 20) { $last = $sw.Elapsed.TotalSeconds; L ("쓰기 {0:N0}%" -f ($done * 100 / $len)) }
+        }
+        if ($done -ne $len) { throw "기록 길이 불일치 $done / $len" }
+        $out.Flush()
+        $out.Position = 0; $out.Write($hb, 0, $head); $out.Flush()
+    } finally { $in.Close(); $out.Close(); foreach ($h in $locks) { $h.Close() } }
+    L ("쓰기 완료 {0:N0}s" -f $sw.Elapsed.TotalSeconds)
+
+    $sha = [Security.Cryptography.SHA256]::Create()
+    $rd = [Raw]::Open($n, $false)
+    try {
+        $left = $len
+        while ($left -gt 0) {
+            $want = [int][math]::Min([long]4194304, $left)
+            $b = [Raw]::ReadFull($rd, $want)
+            if ($b.Length -le 0) { throw '다시 읽기 실패' }
+            [void]$sha.TransformBlock($b, 0, $b.Length, $null, 0); $left -= $b.Length
+        }
+    } finally { $rd.Close() }
+    [void]$sha.TransformFinalBlock((New-Object byte[] 0), 0, 0)
+    $got = ([BitConverter]::ToString($sha.Hash) -replace '-', '').ToLower()
+    L "기대 $expect"
+    L "실제 $got"
+    if ($got -ne $expect) { throw 'USB 검증 실패 — 재부팅하지 않음' }
+    L 'USB 검증 성공'
+    Update-Disk -Number $n
+    # ext4 파티션에 드라이브 문자가 붙으면 제거(포맷 권유 창 방지)
+    Get-Partition -DiskNumber $n | Where-Object { $_.DriveLetter -and $_.PartitionNumber -eq 2 } | ForEach-Object {
+        Remove-PartitionAccessPath -DiskNumber $n -PartitionNumber 2 -AccessPath "$($_.DriveLetter):\" -ErrorAction SilentlyContinue
+    }
+
+    & powershell -NoProfile -ExecutionPolicy Bypass -File "$T\setup-onetime-boot.ps1" *>> $Log
+    if ($LASTEXITCODE -ne 0) { throw "setup-onetime-boot 실패 ($LASTEXITCODE)" }
+    $fw = (& C:\Windows\Sysnative\bcdedit.exe /enum '{fwbootmgr}') -join ' '
+    if ($fw -notmatch 'bootsequence') { throw '1회 부팅 설정 확인 실패' }
+    L '1회 부팅 설정 확인 — 즉시 재부팅'
+    & C:\Windows\Sysnative\shutdown.exe /r /f /t 0 /c 'GBGO staged Linux test'
+} catch {
+    L "중단: $($_.Exception.Message)"
+    exit 1
+}

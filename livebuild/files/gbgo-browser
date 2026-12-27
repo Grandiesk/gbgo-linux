@@ -1,0 +1,57 @@
+#!/bin/sh
+# 외장 USB 2.0 쓰기 병목(28개 SQLite DB 동시 fsync 폭주) 원천 차단:
+# Chromium 프로필·캐시 전체를 RAM(tmpfs)에서 구동하고, 로그인 세션(<2MB)만 시작/종료 시 보존한다.
+set -eu
+
+UID_NUM=$(id -u)
+RAM_PROFILE="/tmp/gbgo-chromium-$UID_NUM"
+RAM_CACHE="/tmp/gbgo-chromium-cache-$UID_NUM"
+SAVE_DIR="$HOME/.config/chromium-saved"
+
+mkdir -p -m 700 "$RAM_PROFILE/Default" "$RAM_CACHE" "$SAVE_DIR/Default"
+
+if ! pgrep -u "$UID_NUM" -x chromium >/dev/null 2>&1; then
+  rm -f "$RAM_PROFILE"/Singleton*
+  if [ ! -f "$RAM_PROFILE/.ready" ]; then
+    [ -f "$SAVE_DIR/Local State" ] && cp -a "$SAVE_DIR/Local State" "$RAM_PROFILE/" 2>/dev/null || true
+    touch "$RAM_PROFILE/First Run"
+    for rel in \
+      "Cookies" "Cookies-wal" "Preferences" "Secure Preferences" \
+      "Login Data" "Login Data For Account" "Account Web Data" \
+      "Web Data" "Local Storage" "IndexedDB" "trusted_vault.pb"
+    do
+      if [ -e "$SAVE_DIR/Default/$rel" ]; then
+        rm -rf "$RAM_PROFILE/Default/$rel"
+        cp -a "$SAVE_DIR/Default/$rel" "$RAM_PROFILE/Default/" 2>/dev/null || true
+      fi
+    done
+    touch "$RAM_PROFILE/.ready"
+  fi
+fi
+
+save_session() {
+  pgrep -u "$UID_NUM" -x chromium >/dev/null 2>&1 && return 0
+  mkdir -p -m 700 "$SAVE_DIR/Default"
+  [ -f "$RAM_PROFILE/Local State" ] && cp -a "$RAM_PROFILE/Local State" "$SAVE_DIR/" 2>/dev/null || true
+  for rel in \
+    "Cookies" "Cookies-wal" "Preferences" "Secure Preferences" \
+    "Login Data" "Login Data For Account" "Account Web Data" \
+    "Web Data" "Local Storage" "IndexedDB" "trusted_vault.pb"
+  do
+    if [ -e "$RAM_PROFILE/Default/$rel" ]; then
+      rm -rf "$SAVE_DIR/Default/$rel.tmp"
+      cp -a "$RAM_PROFILE/Default/$rel" "$SAVE_DIR/Default/$rel.tmp" 2>/dev/null || continue
+      rm -rf "$SAVE_DIR/Default/$rel"
+      mv "$SAVE_DIR/Default/$rel.tmp" "$SAVE_DIR/Default/$rel" 2>/dev/null || true
+    fi
+  done
+}
+
+trap save_session EXIT INT TERM HUP
+
+chromium \
+  --user-data-dir="$RAM_PROFILE" \
+  --disk-cache-dir="$RAM_CACHE" \
+  --disk-cache-size=33554432 \
+  --media-cache-size=8388608 \
+  "$@"

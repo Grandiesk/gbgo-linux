@@ -1,0 +1,13 @@
+#!/bin/sh
+# gbgo: 화면 밝기 0~10 단계 (F3 올림 / F2 내림, 최저 1단계 / Fn+F9 = 0단계 백라이트 끔)
+B=/sys/class/backlight/backlight
+MAX=$(cat $B/max_brightness)
+CUR=$(cat $B/brightness)
+L=$(( (CUR * 10 + MAX / 2) / MAX ))   # 현재 단계(반올림)
+case "$1" in
+  up)   L=$((L + 1)); [ $L -gt 10 ] && L=10 ;;
+  down) L=$((L - 1)); [ $L -lt 1 ] && L=1 ;;
+  off)  L=0 ;;
+  *)    echo "level $L/10"; exit 0 ;;
+esac
+echo $(( L * MAX / 10 )) > $B/brightness

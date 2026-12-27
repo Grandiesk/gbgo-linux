@@ -1,0 +1,51 @@
+# Galaxy Book Go LTE에서 Debian 사용하기
+
+Samsung Galaxy Book Go LTE **NT345XLA**(Snapdragon 7c Gen 2, SC7180)에서 Debian 13 arm64를 외장 USB로 구동하기 위한 커널, 장치 트리와 이미지 제작 코드다. 평소에는 텍스트 콘솔을 사용하고, 필요할 때만 Wayland 데스크톱이나 Chrome Remote Desktop을 띄운다.
+
+> **디스크 기록 및 ESP 갱신 예시를 실기에서 실행하지 말 것.** USB 모델명과 용량만으로는 같은 규격의 다른 디스크를 구별할 수 없다. 기록 후 해시를 확인할 때는 기존 파티션 정보가 이미 지워진 상태다. 내장 EFI 시스템 파티션(ESP) 갱신도 기존 복구본을 먼저 삭제할 수 있어, 복사 도중 전원이 끊기거나 공간이 부족하면 Linux 부팅 파일과 복구본을 함께 잃을 수 있다. 두 문제 모두 미해결이다.
+
+## 구현과 진행 상황
+
+Windows의 1회 부팅 항목에서 내장 ESP의 GRUB을 시작한다. GRUB은 보드용 DTB와 커널, initrd를 읽고 커널은 USB의 `GBGO-ROOT`를 루트 파일시스템으로 사용한다. 시험 기기에서 서명된 PE 이미지 실행 직후 리셋이 관찰돼 별도의 무서명 커널을 사용했다. 같은 라벨의 USB 두 개를 연결하면 루트 선택이 모호해진다.
+
+| 범위 | 확인한 내용 |
+| --- | --- |
+| 기존 실기 기록 | Debian `7.3.4+deb13-arm64`에서 USB 부팅, BQ25710·PS8743 DKMS 모듈, labwc, 한글 입력과 덮개 소등을 확인했다. 브라우저는 USB 쓰기를 줄이기 위해 RAM 프로필을 쓴다. 새 북마크 등 일부 데이터는 재부팅 시 사라질 수 있다. |
+| 보관 이미지 | 원본과 gzip 해제본은 모두 5,743,050,752바이트이며 기록한 SHA-256과 일치했다. 과거의 26개 점검 통과 기록은 현재 공개본에서 재실행한 결과가 아니다. |
+| 시험 단계 | Linux `7.4-rc5` 기반 커스텀 커널의 initrd 없는 부팅, S2MM005 방향 전환, 충전 상한 동작, LTE 망 등록 및 화면·USB-C 관련 GPIO 충돌 여부는 추가 실기 검증이 필요하다. |
+
+## 소스 구성
+
+- [dts](dts)에는 기본 보드와 USB-C PD 시험용 장치 트리가 있다. LTE 모뎀용 예약 메모리와 IPA 펌웨어 영역을 구분하고 기기별 무선 주소는 공개본에서 뺐다.
+- [drivers](drivers)에는 BQ25710 충전기, PS8743 USB-C 먹스와 시험용 S2MM005 PD 드라이버가 있다.
+- [kernel](kernel)은 커널 소스에 드라이버와 DTS를 통합하고 설정 조각을 병합한다. [livebuild](livebuild)는 Debian 루트 구성, GRUB과 이미지 조립, 데스크톱 실행에 쓰인 코드 중 공개 가능한 부분이다.
+- [scripts](scripts)는 소스와 루트 파일시스템 점검용이다. `.example`은 동작을 검토하기 위한 자료이며 실행하면 데이터가 삭제될 수 있다.
+
+## 재현 범위와 준비물
+
+Linux에서 Git, POSIX 셸, Python 3와 기본 GNU 도구로 소스 구문을 점검할 수 있다. 저장소 루트에서 다음 명령은 디스크 기록이나 부팅을 수행하지 않는다.
+
+```sh
+sh scripts/test.sh
+```
+
+커널 작업은 별도의 폐기 가능한 Debian 환경을 전제로 한다. 아래는 각 단계의 입력과 검증 기준이다.
+
+1. 보드 DTB는 Linux 6.12 소스의 `include`와 Qualcomm DTS를 `refs/linux-6.12` 아래에 준비하고 [빌드 절차](dts/build.sh)의 cpp 전처리와 dtc 컴파일을 거친다. 공개 예시의 작업 경로는 `/opt/gbgo-remote`다.
+2. 커스텀 커널은 별도 Linux `v7.4-rc5` 트리, xbill9 계열 기본 설정 `refs/xbill-kernel/config-7.4`, arm64 교차 GCC, make, flex, bison, bc, OpenSSL·ELF 개발 헤더와 pahole이 필요하다. [빌드 스크립트](kernel/build-custom-kernel.sh)의 `DRIVERS_ONLY=1` 단계는 드라이버 3종과 인터커넥트 객체, DTB 2종을 검사한다. 이 단계도 패키지를 설치하고 소스 트리를 변경할 수 있다.
+3. 기존 이미지는 실기 루트 스냅샷을 가져와 [USB 이미지 조립](livebuild/30-image.sh), [내장 ESP 패키지 생성](livebuild/40-internal-boot.sh), 압축과 검증 순으로 만들었다. mmdebstrap, QEMU user, GRUB arm64 EFI, dosfstools, mtools, e2fsprogs를 사용한다. 부분 재빌드 스크립트는 준비된 루트를 가정한다.
+
+외부 커널 소스와 기본 설정, 실기 스냅샷, 계정·네트워크 설정, 펌웨어 및 완성 이미지는 포함하지 않는다. 공개본만으로 동일한 이미지를 만들 수 없다. 드라이버 등의 백업은 별도 보관 중이며, 요청이 있으면 재배포가 허용된 파일에 한해 업로드할 수 있다. [Windows 드라이버 버전 목록](docs/windows-drivers.md)은 백업의 INF 메타데이터만 정리했다.
+
+## 다음 작업
+
+1. **USB 기록 전** 대상 고유 ID를 다시 확인하고 입력 이미지의 해제 길이와 SHA-256을 첫 쓰기 전에 검증한다.
+2. **커널 갱신 전** ESP 공간을 먼저 검사하고 커널·initrd 쌍을 모두 검증한 뒤 전환한다. 공간 부족과 중단 시 기존 쌍을 보존하는지 시험한다.
+3. **이미지 재생성 전** 잔류 마운트가 있으면 삭제를 중단하고, 루트 생성·initramfs·파일시스템 검사·압축·검증 실패가 종료 코드에 반영되도록 한다. 패키지 버전과 스냅샷 생성 절차를 기록한다.
+4. 충전기 워치독 설정 실패와 시험용 PD 드라이버의 IRQ 해제 순서를 점검한 뒤 기기별 동작을 검증한다.
+
+## 개발 이력과 라이선스
+
+최초 베이스는 Opus 5.5로 만들었으며, 이후 Neon과 Argon이 작업했다.
+
+보드 DTS는 hexdump0815의 초안과 xbill9의 linux-arm-adventures 작업을 바탕으로 한다. DTS의 [BSD-3-Clause](LICENSES/BSD-3-Clause.txt)와 드라이버 C 소스의 [GPL-2.0-only](LICENSES/GPL-2.0-only.txt) 표기를 유지했다. 별도 표시가 없는 파일에는 새 라이선스를 부여하지 않았다.

@@ -1,0 +1,23 @@
+#!/bin/sh
+# Debian 6.12 커널은 이 LTE 노트북 펌웨어에서 시작 즉시 리셋(실기 확인) -> Debian 공식 trixie-backports 커널(7.x)로 교체
+#  - 6.12 는 남겨 둠, initrd 에서 펌웨어 hook 제거(내장 ESP 용량)
+set -eu
+B=/root/gbgo-build
+R=$B/rootfs
+chr() { chroot "$R" /usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin DEBIAN_FRONTEND=noninteractive "$@"; }
+cleanup() { for m in dev/pts dev sys proc; do mountpoint -q "$R/$m" && umount -l "$R/$m"; done; rm -f "$R/etc/resolv.conf"; }
+trap cleanup EXIT
+mount -t proc proc "$R/proc"; mount -t sysfs sys "$R/sys"; mount --bind /dev "$R/dev"; mount --bind /dev/pts "$R/dev/pts"
+cp /etc/resolv.conf "$R/etc/resolv.conf"
+
+echo 'deb http://deb.debian.org/debian trixie-backports main contrib non-free non-free-firmware' > "$R/etc/apt/sources.list.d/trixie-backports.list"
+rm -f "$R/etc/initramfs-tools/hooks/gbgo-fw"
+chr apt-get update -qq
+chr apt-get install -y -qq -t trixie-backports --no-install-recommends linux-image-arm64 linux-headers-arm64 >/dev/null
+chr apt-get clean
+KV=$(ls "$R/lib/modules" | sort -V | tail -1)
+echo "새 커널: $KV  모듈 $(find "$R/lib/modules/$KV" -name '*.ko*' | wc -l)개"
+chr update-initramfs -u -k all 2>&1 | grep -v 'fsck hook' | tail -2
+ls -la "$R/boot" | grep -E "vmlinuz|initrd" | awk '{print $5, $9}'
+chr lsinitramfs "/boot/initrd.img-$KV" | grep -cE 'dwc3-qcom|ufs-qcom|gbgo-crumb|gbgo-staged'
+head -c 2 "$R/boot/vmlinuz-$KV" | od -An -c

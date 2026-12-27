@@ -1,0 +1,22 @@
+#!/bin/sh
+# 터미널에서 명령 한 줄(crd)로 Chrome Remote Desktop 웹 클라이언트를 RAM 프로필 기반 전체화면으로 즉시 실행
+# 창을 닫으면 로그인 세션만 보존한 뒤 labwc 까지 완전히 종료하여 곧바로 터미널로 복귀한다.
+set -eu
+
+CRD_URL="https://remotedesktop.google.com/access"
+
+if [ ! -f /run/gbgo-preload.done ]; then
+  printf 'Chrome Remote Desktop 메모리 적재 중...'
+  while [ ! -f /run/gbgo-preload.done ]; do
+    printf '.'
+    sleep 1
+  done
+  printf ' 완료\n'
+fi
+
+if [ -n "${WAYLAND_DISPLAY:-}" ]; then
+  exec /usr/local/bin/gbgo-browser --start-maximized --app="$CRD_URL" "$@"
+fi
+
+export XDG_SESSION_TYPE=wayland
+exec labwc -s "sh -c '/usr/local/bin/gbgo-browser --start-maximized --app=$CRD_URL $*; labwc -e'"

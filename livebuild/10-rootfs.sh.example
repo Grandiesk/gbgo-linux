@@ -1,0 +1,24 @@
+#!/bin/sh
+# 1단계: Debian 13(trixie) arm64 루트FS 생성 (WSL ext4 위에서 작업: 권한/심볼릭 링크 보존)
+set -eu
+B=/root/gbgo-build
+mkdir -p "$B"
+# 강제 종료로 /dev 바인드가 남으면 호스트 장치 노드까지 지울 수 있다. 하위 마운트를 검사하는 단계가 아직 없다.
+rm -rf "$B/rootfs"
+
+BASE="systemd-sysv,udev,dbus,sudo,locales,bash-completion,less,nano,vim-tiny,ca-certificates,curl,wget"
+KERNEL="linux-image-arm64,initramfs-tools,zstd"
+FW="firmware-qcom-soc,firmware-atheros,firmware-linux-free,firmware-misc-nonfree,wireless-regdb"
+NET="network-manager,openssh-server,avahi-daemon,iw,wpasupplicant,rfkill,iproute2,iputils-ping,wireguard-tools"
+WWAN="modemmanager,libqmi-utils,libmbim-utils"
+HW="i2c-tools,gpiod,usbutils,alsa-utils,alsa-ucm-conf,evtest,libinput-tools,v4l-utils,bluez,pciutils,lshw,dmidecode,efibootmgr,parted,dosfstools,e2fsprogs,htop,acpica-tools,device-tree-compiler,upower,brightnessctl"
+
+# 파이프 종료값은 tail 기준이다. 마지막 로그가 출력돼도 mmdebstrap 성공을 보장하지 않는다.
+mmdebstrap --arch=arm64 --variant=minbase \
+  --components=main,contrib,non-free,non-free-firmware \
+  --include="$BASE,$KERNEL,$FW,$NET,$WWAN,$HW" \
+  --customize-hook='chroot "$1" sh -c "for p in qrtr-tools rmtfs pd-mapper tqftpserv; do apt-get install -y -qq \$p >/dev/null 2>&1 && echo \"installed \$p\" || echo \"MISSING \$p\"; done"' \
+  trixie "$B/rootfs" http://deb.debian.org/debian 2>&1 | tail -25
+
+echo "kernel: $(ls "$B/rootfs/boot" | grep vmlinuz)"
+du -sh "$B/rootfs"

@@ -1,0 +1,22 @@
+#!/bin/sh
+# gbgo: 키보드 Samsung 전용 보고(HID report ID 5) 처리 — 리눅스 입력 장치에 안 나타나는 키
+#   05 bd = Fn Lock 전환(키보드 펌웨어가 처리, 기록만)
+#   05 bf = Fn+F9 -> 화면 밝기 0단계(백라이트 끔)
+# 그 밖의 05 xx 는 journal 에 기록(새 키 파악용)
+N=0CF2:9028
+dev() { for h in /sys/class/hidraw/hidraw*; do grep -q "HID_NAME=.*$N" "$h/device/uevent" 2>/dev/null && echo "/dev/$(basename "$h")" && return; done; }
+while :; do
+  H=$(dev); [ -z "$H" ] && { sleep 5; continue; }
+  echo "listening $H"
+  while r=$(dd if="$H" bs=64 count=1 2>/dev/null | od -An -tx1 -w64) && [ -n "$r" ]; do
+    set -- $r
+    [ "$1" = 05 ] || continue
+    case "$2" in
+      bf) /usr/local/sbin/gbgo-brightness off ;;
+      bd) echo "Fn Lock toggled" ;;
+      00) ;;
+      *)  echo "vendor key 05 $2" ;;
+    esac
+  done
+  sleep 1   # 장치가 사라짐(재연결 등) -> 다시 찾기
+done

@@ -1,0 +1,59 @@
+﻿# 검토용 예시. 실제 장치에서 실행 금지. 디스크 기록 또는 ESP 삭제가 발생한다.
+# 노트북(Windows)에서 실행: 내장 ESP 에 \gbgo\ 설치 + 다음 1회만 GRUB 으로 부팅하도록 펌웨어 부팅 순서 설정
+# 사전: C:\Example\gbgo-tools\internal-esp\gbgo\ 에 파일이 복사돼 있어야 함 (SHA256SUMS 포함)
+param([switch]$Reboot)
+$ErrorActionPreference = 'Stop'
+$Nat = 'C:\Windows\Sysnative'
+$src = 'C:\Example\gbgo-tools\internal-esp'
+$letter = 'S:'
+
+# 1) 원본 무결성
+Get-Content "$src\SHA256SUMS" | Where-Object { $_ -notmatch 'SHA256SUMS' } | ForEach-Object {
+    $h, $p = $_ -split '  ', 2
+    $f = Join-Path $src ($p -replace '^\./', '' -replace '/', '\')
+    if ((Get-FileHash -LiteralPath $f -Algorithm SHA256).Hash.ToLower() -ne $h) { throw "해시 불일치: $p" }
+}
+'원본 해시 OK'
+
+# 2) 내장 ESP 연결 + 공간 확인
+if (-not (Test-Path "$letter\")) { & "$Nat\mountvol.exe" $letter /S }
+try {
+    $need = (Get-ChildItem "$src\gbgo" -Recurse -File | Measure-Object Length -Sum).Sum
+    $free = (Get-PSDrive $letter.TrimEnd(':')).Free
+    if (Test-Path "$letter\gbgo") { $free += (Get-ChildItem "$letter\gbgo" -Recurse -File | Measure-Object Length -Sum).Sum }
+    "필요 {0:N1} MB / 여유 {1:N1} MB" -f ($need / 1MB), ($free / 1MB)
+    if ($need + 16MB -gt $free) { throw 'ESP 공간 부족 (16 MB 여유 확보 불가)' }
+    if (-not (Test-Path "$letter\EFI\Microsoft\Boot\bootmgfw.efi")) { throw "$letter 가 Windows ESP 가 아님" }
+
+    # 3) 복사 + 검증
+    # 공간 계산에 기존 폴더 크기를 더했기 때문에 먼저 비운다. 복사가 끊기면 .prev까지 잃을 수 있다.
+    Remove-Item "$letter\gbgo" -Recurse -Force -ErrorAction SilentlyContinue
+    Copy-Item "$src\gbgo" "$letter\gbgo" -Recurse
+    Get-Content "$src\SHA256SUMS" | Where-Object { $_ -match '\./gbgo/' } | ForEach-Object {
+        $h, $p = $_ -split '  ', 2
+        $f = Join-Path $letter ($p -replace '^\./', '' -replace '/', '\')
+        if ((Get-FileHash -LiteralPath $f -Algorithm SHA256).Hash.ToLower() -ne $h) { throw "ESP 복사 검증 실패: $p" }
+    }
+    'ESP 복사 검증 OK'
+} finally {
+    & "$Nat\mountvol.exe" $letter /D
+}
+
+# 4) 펌웨어 부팅 항목 (기존 항목 재사용, 없으면 생성) + 1회 부팅 순서
+$desc = 'GBGO Linux test'
+$id = $null
+$cur = (& "$Nat\bcdedit.exe" /enum firmware) -join "`n"
+foreach ($blk in ($cur -split "`n`n")) {
+    if ($blk -match [regex]::Escape($desc) -and $blk -match '(\{[0-9a-fA-F-]{36}\})') { $id = $Matches[1] }
+}
+if (-not $id) {
+    $o = & "$Nat\bcdedit.exe" /copy '{bootmgr}' /d $desc
+    if ($o -notmatch '(\{[0-9a-fA-F-]{36}\})') { throw "bcdedit /copy 실패: $o" }
+    $id = $Matches[1]
+}
+& "$Nat\bcdedit.exe" /set $id path '\gbgo\grubaa64.efi' | Out-Null
+& "$Nat\bcdedit.exe" /set '{fwbootmgr}' bootsequence $id | Out-Null
+"부팅 항목 $id"
+& "$Nat\bcdedit.exe" /enum $id
+& "$Nat\bcdedit.exe" /enum '{fwbootmgr}'
+if ($Reboot) { & "$Nat\shutdown.exe" /r /t 15 /c 'GBGO: one-time boot to Linux USB test'; '15초 후 재부팅' }

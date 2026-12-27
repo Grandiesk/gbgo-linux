@@ -1,0 +1,60 @@
+// SPDX-License-Identifier: BSD-3-Clause
+/*
+ * 시험용 파생 DTB (USB-C PD 확장): 기본 DTS(PS8743B 이미 포함) 위에 S2MM005 PD 컨트롤러 2포트를 추가 연결
+ */
+
+#include "sc7180-samsung-galaxy-book-go-lte.dts"
+
+&tlmm {
+	pdic_porta_irq_default: pdic-porta-irq-default-state {
+		pins = "gpio3";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-up;
+	};
+
+	pdic_portb_irq_default: pdic-portb-irq-default-state {
+		pins = "gpio4";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-up;
+	};
+};
+
+/* USB-C 포트 A (DSDT I2C3 @0x888000): Samsung S2MM005 PD @0x33 */
+&i2c2 {
+	typec-pd@33 {
+		compatible = "samsung,s2mm005";
+		reg = <0x33>;
+		interrupts-extended = <&tlmm 3 IRQ_TYPE_LEVEL_LOW>;
+		pinctrl-0 = <&pdic_porta_irq_default>;
+		pinctrl-names = "default";
+
+		connector {
+			compatible = "usb-c-connector";
+			label = "USB-C-left";
+			power-role = "dual";
+			data-role = "dual";
+		};
+	};
+};
+
+/* USB-C 포트 B (DSDT I2C8 @0xa84000, 우측 SuperSpeed 먹스 연동): Samsung S2MM005 PD @0x33 */
+&i2c7 {
+	typec-pd@33 {
+		compatible = "samsung,s2mm005";
+		reg = <0x33>;
+		interrupts-extended = <&tlmm 4 IRQ_TYPE_LEVEL_LOW>;
+		pinctrl-0 = <&pdic_portb_irq_default>;
+		pinctrl-names = "default";
+
+		connector {
+			compatible = "usb-c-connector";
+			label = "USB-C-right";
+			power-role = "dual";
+			data-role = "dual";
+			orientation-switch = <&ps8743_mux>;
+			mode-switch = <&ps8743_mux>;
+		};
+	};
+};

@@ -1,0 +1,30 @@
+#!/bin/sh
+# 외장 USB 2.0 임의 읽기(page fault) 지연 제거: 부팅 직후 labwc·Mesa·Chromium 실행 파일을 RAM 캐시에 순차 적재
+set -eu
+[ -f /run/gbgo-preload.done ] && exit 0
+
+for f in \
+  /usr/bin/labwc \
+  /usr/bin/waybar \
+  /usr/bin/fuzzel \
+  /usr/bin/swaybg \
+  /usr/bin/foot \
+  /sbin/agetty \
+  /bin/login \
+  /bin/bash \
+  /usr/lib/aarch64-linux-gnu/dri/libdril_dri.so \
+  /usr/lib/aarch64-linux-gnu/libgallium-*.so \
+  /usr/lib/chromium/icudtl.dat \
+  /usr/lib/chromium/v8_context_snapshot.bin \
+  /usr/lib/chromium/snapshot_blob.bin \
+  /usr/lib/chromium/resources.pak \
+  /usr/lib/chromium/chrome_100_percent.pak \
+  /usr/lib/chromium/chrome_200_percent.pak \
+  /usr/lib/chromium/libEGL.so \
+  /usr/lib/chromium/libGLESv2.so \
+  /usr/lib/chromium/chromium
+do
+  [ -f "$f" ] && dd if="$f" of=/dev/null bs=2M status=none 2>/dev/null || true
+done
+
+touch /run/gbgo-preload.done
