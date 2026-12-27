@@ -172,6 +172,8 @@ def boot_pairs(esp, efi='gbgo/grubaa64.efi'):
         g.run((esp / efi).read_text(encoding='utf-8'))
     except FileNotFoundError:
         return []
+    except (AssertionError, IndexError, ValueError):   # 잘린 구성 파일
+        return []
     out = []
     for n in range(len(g.menu)):
         b = g.entry(n)
@@ -183,81 +185,23 @@ def boot_pairs(esp, efi='gbgo/grubaa64.efi'):
     return out
 
 
-def fat32_extract(img, top, dst):
-    """FAT32 이미지의 top 폴더를 dst 로 꺼낸다. GRUB 처럼 첫 번째 FAT 만 보고 파일마다 따로 읽는다.
-    사슬이 끊긴 파일은, 크기는 디렉터리 항목대로 0 이 아니지만 내용은 믿을 수 없는 것으로 남긴다."""
-    bps, spc, rsv, nfat = struct.unpack_from('<HBHB', img, 11)
-    spf, root = struct.unpack_from('<I', img, 36)[0], struct.unpack_from('<I', img, 44)[0]
-    data, clsz = (rsv + nfat * spf) * bps, bps * spc
-
-    def chain(c, limit):
-        out = bytearray()
-        while len(out) < limit:
-            if not 2 <= c < 0x0FFFFFF7:
-                return bytes(out), False
-            o = data + (c - 2) * clsz
-            out += img[o:o + clsz]
-            c = struct.unpack_from('<I', img, rsv * bps + 4 * c)[0] & 0x0FFFFFFF
-            if limit == DIR_MAX and c >= 0x0FFFFFF8:
-                return bytes(out), True
-        return bytes(out[:limit]), True
-
-    DIR_MAX = 1 << 20
-
-    def entries(c):
-        lfn = {}
-        d, _ = chain(c, DIR_MAX)
-        for o in range(0, len(d) - 31, 32):
-            e = d[o:o + 32]
-            if e[0] == 0:
-                break
-            if e[0] == 0xE5:
-                lfn = {}
-            elif e[11] == 0x0F:
-                lfn[e[0] & 0x1F] = e[1:11] + e[14:26] + e[28:32]
-            elif not e[11] & 8:
-                name = b''.join(lfn[k] for k in sorted(lfn)).decode('utf-16le', 'replace').split('\0')[0]
-                if not name:
-                    b, x = e[:8].decode('latin1').rstrip(), e[8:11].decode('latin1').rstrip()
-                    b, x = (b.lower() if e[12] & 8 else b), (x.lower() if e[12] & 16 else x)
-                    name = f'{b}.{x}' if x else b
-                lfn = {}
-                yield name, e[11] & 16, struct.unpack_from('<H', e, 20)[0] << 16 | struct.unpack_from('<H', e, 26)[0], \
-                    struct.unpack_from('<I', e, 28)[0]
-
-    def walk(c, out):
-        out.mkdir(parents=True, exist_ok=True)
-        for name, isdir, first, size in entries(c):
-            if name in ('.', '..'):
-                continue
-            if isdir:
-                walk(first, out / name)
-            else:
-                body, ok = chain(first, size)
-                if not ok:
-                    body = b'' if name.endswith('.env') else body + b'BROKEN'
-                (out / name).write_bytes(body)
-
-    for name, isdir, first, _ in entries(root):
-        if isdir and name.lower() == top:
-            walk(first, Path(dst) / top)
-
-
 def write_exe(path, text):
     path.write_text(text, encoding='utf-8')
     path.chmod(0o755)
 
 
 if __name__ == '__main__' and sys.argv[1] == 'check':
-    # check <스냅샷 모음> <양호한 쌍 목록: "커널해시 initrd해시" 줄> : 스냅샷마다 efi 경로를 entry.txt 에서 읽는다
+    # check <스냅샷 모음> <양호한 쌍 목록>. 스냅샷마다 esp/ 와 state.txt("부팅 경로|1회 부팅 여부")가 있다.
+    # 어느 시점에도 깨진 쌍이 메뉴에 나오면 안 되고, 1회 부팅이 걸려 있으면 온전한 쌍이 있어야 한다.
     good = {tuple(l.split()) for l in Path(sys.argv[3]).read_text().split('\n') if l.strip()}
-    bad = 0
+    bad = none = 0
     snaps = sorted(Path(sys.argv[2]).iterdir())
     for s in snaps:
-        efi = (s / 'entry.txt').read_text().strip().replace('\\', '/').lstrip('/')
-        pairs = boot_pairs(s / 'esp', efi)
-        if not pairs or pairs[0] not in good:
-            print(f'{s.name}: 기본 항목으로 부팅할 수 없음 ({efi}) {pairs[:1]}')
+        efi, armed = (s / 'state.txt').read_text().strip().split('|')
+        pairs = boot_pairs(s / 'esp', efi.replace('\\', '/').lstrip('/')) if efi else []
+        none += not pairs
+        if any(p not in good for p in pairs) or (armed == 'True' and not pairs):
+            print(f'{s.name}: 1회 부팅={armed} 메뉴={pairs}')
             bad += 1
-    print(f'중단 지점 {len(snaps)}곳 중 부팅 불가 {bad}곳')
+    print(f'지점 {len(snaps)}곳, Linux 없음 {none}곳, 위반 {bad}곳')
     sys.exit(1 if bad or not snaps else 0)

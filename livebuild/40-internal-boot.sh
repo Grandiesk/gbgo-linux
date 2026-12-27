@@ -1,7 +1,7 @@
 #!/bin/sh
 # 4단계(대안): 노트북 내장 ESP 에서 1회 부팅할 패키지 — 펌웨어가 USB 를 못 볼 때 사용
 # 결과: /opt/gbgo-remote/out/internal-esp/gbgo/ (setup-onetime-boot 이 내장 ESP 로 옮긴다)
-#   vmlinuz, initrd.img, kernel-version.txt : 커널·initrd 쌍  -> \gbgo\vmlinuz-<sha256>, \gbgo\initrd-<sha256>, \gbgo\pair-{a,b}.env
+#   vmlinuz, initrd.img, kernel-version.txt : 커널·initrd 쌍  -> \gbgo\vmlinuz-<sha256>, \gbgo\initrd-<sha256>, \gbgo\pair.env
 #   grubaa64.efi, grub.cfg, dtb\*.dtb       : 부트로더 묶음   -> \gbgo\loader-<loader-id>\
 #   grubenv(단계 흔적)                       : ESP 에 없을 때만 복사
 # 루트FS 는 여전히 USB(LABEL=GBGO-ROOT) — 커널의 자체 USB 드라이버가 찾는다.
@@ -28,10 +28,9 @@ grub-editenv "$G/grubenv" create
 grub-editenv "$G/grubenv" set gbgo_stage=never-ran
 
 # 내장 ESP는 커널과 initrd를 공급하고 루트는 USB에서 찾는다. 같은 라벨의 복제본이 함께 있으면 선택이 모호하다.
-# gbgo.pair 는 gbgo-sync-esp 가 지금 부팅한 쌍을 알아내 보호하는 데 쓴다.
 BASE="root=LABEL=GBGO-ROOT rootwait ro clk_ignore_unused pd_ignore_unused msm.transparent_hugepage=0 console=tty0"
 {
-cat "$SRC/livebuild/files/grub-pairs.cfg"
+cat "$SRC/livebuild/files/grub-pair.cfg"
 cat <<EOT
 load_env -f /gbgo/grubenv
 set active_dtb="\${gbgo_loader}/dtb/lte-full.dtb"
@@ -50,26 +49,19 @@ set default=0
 insmod all_video
 insmod fdt
 
-if [ "\${gen}" -gt 0 ]; then
+# 쌍이 온전하지 않으면 Windows 로 돌아가는 항목만 남는다.
+if [ -n "\${have_pair}" ]; then
 menuentry "1) Galaxy Book Go LTE (Default)" {
 	set gbgo_stage=e1-boot; save_env -f /gbgo/grubenv gbgo_stage
 	devicetree \${active_dtb}
-	linux \${kernel} $BASE panic=10 loglevel=4 gbgo.pair=\${pair}
+	linux \${kernel} $BASE panic=10 loglevel=4
 	initrd \${initrd}
 }
 menuentry "2) Safe Mode (No Modem/ADSP/GPU)" {
 	set gbgo_stage=e2-safe; save_env -f /gbgo/grubenv gbgo_stage
 	devicetree \${gbgo_loader}/dtb/safe.dtb
-	linux \${kernel} $BASE panic=10 loglevel=7 modprobe.blacklist=msm,qcom_q6v5_pas,ipa gbgo.pair=\${pair}
+	linux \${kernel} $BASE panic=10 loglevel=7 modprobe.blacklist=msm,qcom_q6v5_pas,ipa
 	initrd \${initrd}
-}
-fi
-if [ "\${prev_gen}" -gt 0 ]; then
-menuentry "3) Previous Kernel" {
-	set gbgo_stage=e3-prev; save_env -f /gbgo/grubenv gbgo_stage
-	devicetree \${gbgo_loader}/dtb/lte-full.dtb
-	linux \${prev_kernel} $BASE panic=10 loglevel=4 gbgo.pair=\${prev_pair}
-	initrd \${prev_initrd}
 }
 fi
 menuentry "Reboot to Windows" {

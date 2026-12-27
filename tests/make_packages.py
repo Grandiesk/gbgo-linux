@@ -1,8 +1,8 @@
-"""Windows 쪽 시험 재료: 40-internal-boot 로 만든 패키지 두 개와 예전 배치 하나를 tar 로 표준 출력에 낸다."""
+"""Windows 쪽 시험 재료: 40-internal-boot 로 만든 패키지 세 개와 예전 배치 하나를 tar 로 표준 출력에 낸다."""
 import shutil, subprocess, sys
 from pathlib import Path
 import hostns
-from hostns import B, KV1, SRC, make_rootfs, run
+from hostns import B, KV1, KV2, SRC, make_rootfs, run
 from gbgolib import sha
 
 LEGACY_EFI = 'search --no-floppy --file --set=root /gbgo/grub.cfg\nconfigfile ($root)/gbgo/grub.cfg\n'
@@ -17,9 +17,9 @@ menuentry "old" {
 hostns.enter()
 top = Path('/tmp/packages')
 good = []
-for name in ('one', 'two'):
+for name, kver in (('one', KV1), ('two', KV2), ('three', KV2)):
     hostns.reset()
-    make_rootfs(seed=name)
+    make_rootfs(kver=kver, seed=name)
     e = B / 'esp'
     (e / 'dtb').mkdir(parents=True)
     for f in ('vmlinuz', 'initrd.img', 'dtb/lte-full.dtb', 'dtb/safe.dtb'):
@@ -35,6 +35,7 @@ g = top / 'legacy/gbgo'
 (g / 'grub.cfg').write_text(LEGACY_CFG)
 for f in ('vmlinuz', 'initrd.img', 'dtb/lte-full.dtb'):
     (g / f).write_text(f'legacy {f}\n' * 3000)
+(g / 'kernel-version.txt').write_text(KV1 + '\n')
 good.append(f'{sha(g / "vmlinuz")} {sha(g / "initrd.img")}\n')
 (top / 'good.txt').write_text(''.join(good))
 sys.stdout.flush()

@@ -1,176 +1,112 @@
 ﻿# 검토용 예시. 임시 폴더와 모의 명령으로만 시험했고 실제 장치에서는 확인하지 않았다. ESP 와 부팅 항목이 바뀐다.
-# 노트북(Windows)에서 실행: 내장 ESP 의 \gbgo\ 에 새 커널·initrd 쌍과 부트로더 묶음 추가 + 다음 1회만 GRUB 으로 부팅하도록 설정
-# 사전: C:\Example\gbgo-tools\internal-esp\gbgo\ 에 파일이 복사돼 있어야 함 (SHA256SUMS 포함)
+# 노트북(Windows)에서 관리자로 실행: 내장 ESP 의 Linux 한 벌을 새 패키지로 교체 + 다음 1회만 GRUB 으로 부팅하도록 설정
+# 사전: C:\Example\gbgo-tools\ 에 esp-common.ps1, restore-esp-backup.ps1, internal-esp\ 가 있어야 함
 #
-# ESP 배치와 규칙은 files/gbgo-sync-esp.example 머리말과 같다. 기존 부팅 쌍과 사용 중인 부트로더 묶음은
-# 고치거나 지우지 않는다. 새 파일을 모두 쓰고 다시 읽어 확인한 다음 쌍 기록을 만들고, 마지막에 부팅 항목을 바꾼다.
-# 어느 단계에서 끊겨도 이전 부팅 항목 -> 이전 묶음 -> 유효한 쌍의 경로가 남는다.
-param([switch]$Reboot)
-$ErrorActionPreference = 'Stop'
-$Nat = 'C:\Windows\Sysnative'
-$src = 'C:\Example\gbgo-tools\internal-esp'
-$letter = 'S:'
+#   setup-onetime-boot.ps1 -BootOnly              ESP 는 그대로 두고 다음 1회만 Linux 로 부팅 (평소에 쓰는 방법)
+#   setup-onetime-boot.ps1                        패키지와 ESP 가 다르면 백업 후 교체, 같으면 1회 부팅만 설정
+#   setup-onetime-boot.ps1 -Pair D:\esp-update    커널·initrd 는 gbgo-sync-esp --export 가 만든 폴더에서 가져옴
+#   setup-onetime-boot.ps1 -ConfirmBoot <uname -r> 새 커널로 부팅한 것을 확인했다고 표시
+#
+# 교체 도중 끊기거나 실패하면 ESP 에 부팅 가능한 Linux 가 없을 수 있다. Windows 는 그대로 부팅되며,
+# restore-esp-backup.ps1 로 교체 전 상태를 되돌리거나 이 스크립트를 다시 실행한다. 배치와 백업 규칙은 esp-common.ps1 참고.
+param([switch]$Reboot, [switch]$BootOnly, [string]$Pair, [string]$ConfirmBoot)
+. "$PSScriptRoot\esp-common.ps1"
 
-function Get-Sha($f) { (Get-FileHash -LiteralPath $f -Algorithm SHA256).Hash.ToLower() }
+if ($ConfirmBoot) {
+    $b = Get-PendingBackup
+    if (-not $b) { '부팅 확인을 기다리는 교체가 없음'; return }
+    Use-Esp {
+        $r = Read-Record
+        if (-not $r.Ok) { throw 'ESP 의 커널·initrd 쌍이 온전하지 않음' }
+        if ($r.Kver -cne $ConfirmBoot) { throw "ESP 의 커널은 $($r.Kver) 인데 $ConfirmBoot 를 확인하려 함" }
+    }
+    Set-Text "$b\confirmed.txt" "$ConfirmBoot`n"
+    "부팅 확인 기록: $ConfirmBoot (이전 상태 백업은 $b 에 그대로 있음)"
+    return
+}
 
-# 1) 원본 무결성: 목록의 모든 파일이 맞고, 필요한 파일이 빠짐없이 목록에 있어야 한다
-$sums = @{}
-Get-Content "$src\SHA256SUMS" | Where-Object { $_ } | ForEach-Object {
-    $h, $p = $_ -split '  ', 2
-    $p = $p -replace '^\./gbgo/', '' -replace '/', '\'
-    if ((Get-Sha "$src\gbgo\$p") -ne $h) { throw "해시 불일치: $p" }
-    $sums[$p] = $h
+if ($BootOnly) {
+    Use-Esp {
+        $r = Read-Record; $e = Get-BootEntry
+        if (-not $r.Ok) { throw 'ESP 의 커널·initrd 쌍이 온전하지 않음. restore-esp-backup.ps1 로 되돌릴 것' }
+        if ($e.Path -notmatch '^\\gbgo\\' -or (Get-Size "$letter$($e.Path)") -eq 0) { throw "부팅 항목이 ESP 의 부트로더를 가리키지 않음: $($e.Path)" }
+        "커널 $($r.Kver)"
+    }
+    Set-BootOnce
+    '다음 1회를 Linux 로 부팅'
+    if ($Reboot) { & "$Nat\shutdown.exe" /r /t 15 /c 'GBGO: one-time boot to Linux'; '15초 후 재부팅' }
+    return
 }
-foreach ($p in 'vmlinuz', 'initrd.img', 'kernel-version.txt', 'grubenv', 'loader-id', 'grubaa64.efi', 'grub.cfg', 'dtb\lte-full.dtb', 'dtb\safe.dtb') {
-    if (-not $sums[$p] -or (Get-Item -LiteralPath "$src\gbgo\$p").Length -eq 0) { throw "패키지에 필요한 파일이 없음: $p" }
+
+# 1) 새 파일 검증: 목록의 모든 파일이 맞고, 필요한 파일이 빠짐없이 목록에 있어야 한다
+$src = "$Tools\internal-esp"
+$pkg = Read-Sums $src
+$pairDir = $src; $pairSums = $pkg
+if ($Pair) { $pairDir = $Pair.TrimEnd('\'); $pairSums = Read-Sums $pairDir }
+function Assert-Listed($dir, $sums, $names) {
+    foreach ($p in $names) { if (-not $sums["gbgo\$p"] -or (Get-Size "$dir\gbgo\$p") -eq 0) { throw "필요한 파일이 없음: $dir\gbgo\$p" } }
 }
+Assert-Listed $src $pkg @('grubenv', 'loader-id', 'grubaa64.efi', 'grub.cfg', 'dtb\lte-full.dtb', 'dtb\safe.dtb')
+Assert-Listed $pairDir $pairSums @('vmlinuz', 'initrd.img', 'kernel-version.txt')
 $loaderId = (Get-Content "$src\gbgo\loader-id" -Raw).Trim()
-if ($loaderId -notmatch '^[0-9a-f]{16}$') { throw 'loader-id 형식 오류' }
-$kver = (Get-Content "$src\gbgo\kernel-version.txt" -Raw).Trim()
-if ($kver -notmatch '^[0-9A-Za-z.+~_-]+$') { throw 'kernel-version 형식 오류' }
-'원본 해시 OK'
-$newK = "vmlinuz-$($sums['vmlinuz'])"
-$newI = "initrd-$($sums['initrd.img'])"
-# 쌍, 버전 기록, grubenv 를 뺀 나머지가 부트로더 묶음
-$loaderFiles = @($sums.Keys | Where-Object { $_ -notin 'vmlinuz', 'initrd.img', 'kernel-version.txt', 'grubenv', 'loader-id' } | Sort-Object)
+if ($loaderId -cnotmatch '^[0-9a-f]{16}$') { throw 'loader-id 형식 오류' }
+$kver = (Get-Content "$pairDir\gbgo\kernel-version.txt" -Raw).Trim()
+if ($kver -notmatch '^[0-9A-Za-z.+~_-]{1,100}$') { throw 'kernel-version 형식 오류' }
+$newK = "vmlinuz-$($pairSums['gbgo\vmlinuz'])"; $newI = "initrd-$($pairSums['gbgo\initrd.img'])"
+$newPath = "\gbgo\loader-$loaderId\grubaa64.efi"
+# ESP 에 있어야 할 파일: 상대 경로 -> 원본과 해시
+$want = [ordered]@{}
+foreach ($p in ($pkg.Keys | Where-Object { $_ -match '^gbgo\\' } | ForEach-Object { $_.Substring(5) } | Sort-Object)) {
+    if ($p -notin 'vmlinuz', 'initrd.img', 'kernel-version.txt', 'grubenv', 'loader-id') { $want["loader-$loaderId\$p"] = @("$src\gbgo\$p", $pkg["gbgo\$p"]) }
+}
+$want[$newK] = @("$pairDir\gbgo\vmlinuz", $pairSums['gbgo\vmlinuz'])
+$want[$newI] = @("$pairDir\gbgo\initrd.img", $pairSums['gbgo\initrd.img'])
+"새 파일 검증 OK: 커널 $kver"
 
-# 2) 펌웨어 부팅 항목 조회: 지금 쓰는 부트로더 묶음을 알아낸다
-function Invoke-Bcd { $o = & "$Nat\bcdedit.exe" @args; if ($LASTEXITCODE -ne 0) { throw "bcdedit $args 실패: $o" }; $o }
-$desc = 'GBGO Linux test'
-$id = $null
-$fw = (Invoke-Bcd /enum firmware) -join "`n"
-foreach ($blk in ($fw -split "`n`n")) {
-    if ($blk -match [regex]::Escape($desc) -and $blk -match '(\{[0-9a-fA-F-]{36}\})') { $id = $Matches[1] }
-}
-$usedLoaders = @([regex]::Matches($fw, '\\gbgo\\loader-([0-9a-f]{16})\\') | ForEach-Object { $_.Groups[1].Value })
-
-function Write-Flushed($path) {
-    # 내용과 디렉터리 항목이 장치까지 내려간 뒤 돌아온다
-    $fs = [IO.File]::Open((Convert-Path -LiteralPath $path), [IO.FileMode]::Open, [IO.FileAccess]::ReadWrite)
-    try { $fs.Flush($true) } finally { $fs.Close() }
-}
-function Add-EspFile($from, $to, $hash) {
-    Copy-Item -LiteralPath $from -Destination $to
-    Write-Flushed $to
-    if ((Get-Sha $to) -ne $hash) { throw "ESP 복사 검증 실패: $to" }
-}
-function Test-EspFile($path, $hash) { (Test-Path -LiteralPath $path -PathType Leaf) -and ((Get-Sha $path) -eq $hash) }
-function Get-SizeSum($files) { [long](($files | Measure-Object Length -Sum).Sum) }
-function Read-Pair($name) {
-    $r = @{ Name = $name; Gen = 0; K = ''; I = ''; Ok = $false }
-    $f = "$G\pair-$name.env"
-    if (-not (Test-Path -LiteralPath $f)) { return $r }
-    $t = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes((Convert-Path -LiteralPath $f)))
-    if (-not $t.StartsWith("# GRUB Environment Block`n")) { return $r }
-    if ($t -cnotmatch '(?m)^gbgo_gen=([1-9][0-9]{0,8})$') { return $r }
-    $r.Gen = [int]$Matches[1]
-    if ($t -cmatch '(?m)^gbgo_kernel=(vmlinuz-[0-9a-f]{64})$') { $r.K = $Matches[1] }
-    if ($t -cmatch '(?m)^gbgo_initrd=(initrd-[0-9a-f]{64})$') { $r.I = $Matches[1] }
-    $r.Ok = $r.K -and $r.I -and (Test-EspFile "$G\$($r.K)" $r.K.Substring(8)) -and (Test-EspFile "$G\$($r.I)" $r.I.Substring(7))
-    $r
-}
-
-# 3) 내장 ESP 연결
-$mounted = $false
-if (-not (Test-Path "$letter\")) {
-    & "$Nat\mountvol.exe" $letter /S
-    if ($LASTEXITCODE -ne 0) { throw 'ESP 연결 실패' }
-    $mounted = $true
-}
-$G = "$letter\gbgo"
-$loader = "$G\loader-$loaderId"
-$added = @(); $committed = $false
+$script:changing = $false
 try {
-    if (-not (Test-Path "$letter\EFI\Microsoft\Boot\bootmgfw.efi")) { throw "$letter 가 Windows ESP 가 아님" }
+    Use-Esp {
+        $entry = Get-BootEntry
+        $rec = Read-Record
+        $bad = @($want.Keys | Where-Object { -not (Test-File "$G\$_" $want[$_][1]) })
+        $envBad = (Get-Size "$G\grubenv") -ne 1024
+        $espOld = $bad -or $envBad -or -not $rec.Ok -or $rec.K -ne $newK -or $rec.I -ne $newI -or $rec.Kver -cne $kver
+        if (-not $espOld -and $entry.Path -eq $newPath) { 'ESP 는 이미 이 패키지와 같음'; return }
 
-    $a = Read-Pair 'a'; $b = Read-Pair 'b'
-    # 보호할 쌍: 다음 부팅에 쓰일 유효한 쌍 중 세대가 큰 쪽. 새 쌍은 반대쪽 기록에 쓴다.
-    $keep = @($a, $b) | Where-Object { $_.Ok } | Sort-Object { $_.Gen } -Descending | Select-Object -First 1
-    $newest = if ($b.Gen -gt $a.Gen) { $b } else { $a }
-    $target = if ($keep -and $keep.Name -eq 'a') { $b } else { $a }
-    $samePair = $newest.Ok -and $newest.K -eq $newK -and $newest.I -eq $newI
+        # 2) 백업과 검증. 부팅 확인이 끝나지 않은 백업이 있으면 그것이 복구 지점이므로 그대로 둔다.
+        $backup = Get-PendingBackup
+        if ($backup) { "기존 백업 유지: $backup (직전 교체의 부팅 확인이 아직 없음)" }
+        else { $backup = New-Backup $entry; "백업 완료: $backup" }
 
-    # 4) 공간 검사. 지울 수 있는 것은 보호 대상이 아닌 쌍 파일뿐이고, 지우기 전에 계산한다.
-    $need = [long]0; $stale = @()
-    if (-not $samePair) {
-        foreach ($p in @(@($newK, 'vmlinuz'), @($newI, 'initrd.img'))) {
-            if (-not (Test-EspFile "$G\$($p[0])" $sums[$p[1]])) { $need += (Get-Item -LiteralPath "$src\gbgo\$($p[1])").Length }
-        }
-        if (Test-Path $G) {
-            $stale = @(Get-ChildItem $G -File | Where-Object {
-                $_.Name -cmatch '^(vmlinuz|initrd)-[0-9a-f]{64}$' -and
-                -not ($keep -and ($_.Name -eq $keep.K -or $_.Name -eq $keep.I)) -and
-                -not ($_.Name -in $newK, $newI -and (Test-EspFile $_.FullName ($_.Name -replace '^.*-', '')))
-            })
-        }
-    }
-    $loaderBad = @($loaderFiles | Where-Object { -not (Test-EspFile "$loader\$_" $sums[$_]) })
-    if ($loaderBad -and $loaderId -in $usedLoaders -and (Test-Path -LiteralPath $loader)) { throw "사용 중인 부트로더 묶음 loader-$loaderId 의 내용이 패키지와 다름. 패키지를 다시 만들 것" }
-    foreach ($p in $loaderBad) { $need += (Get-Item -LiteralPath "$src\gbgo\$p").Length }
-    # 부팅 항목이 가리키지 않는 옛 묶음은 부팅에 쓰이지 않는다. 가리키는 묶음을 확인했을 때만 정리한다.
-    $oldLoaders = @()
-    if ($usedLoaders -and (Test-Path -LiteralPath $G)) {
-        $oldLoaders = @(Get-ChildItem $G -Directory -Filter 'loader-*' | Where-Object { ($_.Name -replace '^loader-', '') -notin ($usedLoaders + $loaderId) })
-    }
-    $oldFiles = @($oldLoaders | ForEach-Object { Get-ChildItem -LiteralPath $_.FullName -Recurse -File })
-    $free = [long](Get-PSDrive $letter.TrimEnd(':')).Free + (Get-SizeSum ($stale + $oldFiles))
-    '필요 {0:N1} MB / 사용 가능 {1:N1} MB' -f ($need / 1MB), ($free / 1MB)
-    if ($need + 16MB -gt $free) { throw 'ESP 공간 부족 (16 MB 여유 확보 불가) — 기존 파일은 그대로 둠' }
+        if ($espOld) {
+            # 3) 옛 파일을 지운 뒤 기준의 공간 계산
+            $remove = @(Get-Files $G | Where-Object { $_ -match $known -and ($_ -in $bad -or -not $want.Contains($_)) })
+            $need = [long]1024
+            foreach ($p in $bad) { $need += Get-Size $want[$p][0] }
+            if ($envBad) { $need += 1024 }
+            Assert-Space $need $remove 16MB
 
-    # 5) 부트로더 묶음과 grubenv 추가 (새 이름이라 기존 부팅 경로와 겹치지 않는다)
-    foreach ($d in $oldLoaders) { Remove-Item -LiteralPath $d.FullName -Recurse -Force }
-    foreach ($p in $loaderBad) {
-        $dir = Split-Path "$loader\$p"
-        if (-not (Test-Path -LiteralPath $dir)) { [void](New-Item -ItemType Directory -Path $dir) }
-        Add-EspFile "$src\gbgo\$p" "$loader\$p" $sums[$p]
+            # 4) 기록 무효화 -> 옛 쌍 삭제 -> 새 파일 쓰기와 확인 -> 기록 생성
+            $script:changing = $true
+            Clear-BootOnce
+            Clear-Record
+            Remove-EspFiles $remove
+            foreach ($p in $bad) { Add-File $want[$p][0] "$G\$p" $want[$p][1] }
+            if ($envBad) { Add-File "$src\gbgo\grubenv" "$G\grubenv" $pkg['gbgo\grubenv'] }
+            Set-Text "$G\pair.env" ("# GRUB Environment Block`ngbgo_kernel=$newK`ngbgo_initrd=$newI`ngbgo_kver=$kver`n".PadRight(1024, '#'))
+            $r = Read-Record
+            if (-not $r.Ok -or $r.K -ne $newK -or $r.I -ne $newI -or $r.Kver -cne $kver) { throw '쌍 기록 검증 실패' }
+        }
+        $script:changing = $true
+        Set-BootPath $newPath
+        'ESP 교체 완료'
     }
-    if (-not (Test-Path -LiteralPath "$G\grubenv")) { Add-EspFile "$src\gbgo\grubenv" "$G\grubenv" $sums['grubenv'] }
-
-    # 6) 쌍 교체: 반대쪽 기록 무효화 -> 그 쌍의 파일 삭제 -> 새 파일 -> 확인 -> 새 기록
-    if ($samePair) {
-        "커널·initrd 쌍은 이미 최신 (pair $($newest.Name))"
-    } else {
-        $rec = "$G\pair-$($target.Name).env"
-        if (Test-Path -LiteralPath $rec) {
-            # 삭제만으로는 언제 장치에 반영될지 알 수 없다. 내용을 먼저 무효로 덮어 내려보낸다.
-            Set-Content -LiteralPath $rec -Value ('#' * 1024) -NoNewline -Encoding ASCII
-            Write-Flushed $rec
-            Remove-Item -LiteralPath $rec -Force
-        }
-        foreach ($f in $stale) { Remove-Item -LiteralPath $f.FullName -Force }
-        foreach ($p in @(@($newK, 'vmlinuz'), @($newI, 'initrd.img'))) {
-            if (Test-EspFile "$G\$($p[0])" $sums[$p[1]]) { continue }
-            $added += "$G\$($p[0])"
-            Add-EspFile "$src\gbgo\$($p[1])" "$G\$($p[0])" $sums[$p[1]]
-        }
-        $gen = [math]::Max($a.Gen, $b.Gen) + 1
-        $text = "# GRUB Environment Block`ngbgo_gen=$gen`ngbgo_kernel=$newK`ngbgo_initrd=$newI`ngbgo_kver=$kver`n".PadRight(1024, '#')
-        Set-Content -LiteralPath $rec -Value $text -NoNewline -Encoding ASCII
-        Write-Flushed $rec
-        $r = Read-Pair $target.Name
-        if (-not $r.Ok -or $r.Gen -ne $gen -or $r.K -ne $newK -or $r.I -ne $newI) {
-            Remove-Item -LiteralPath $rec -Force
-            throw '쌍 기록 검증 실패'
-        }
-        "쌍 $($target.Name) 세대 $gen 기록"
-    }
-    $committed = $true
-    'ESP 복사 검증 OK'
-} finally {
-    # 기록에 올리지 못한 파일은 부팅에 쓰이지 않으므로 공간만 돌려준다
-    if (-not $committed) { foreach ($f in $added) { Remove-Item -LiteralPath $f -Force -ErrorAction SilentlyContinue } }
-    if ($mounted) { & "$Nat\mountvol.exe" $letter /D }
+    # 5) 마지막에 1회 부팅
+    Set-BootOnce
+} catch {
+    if ($script:changing) { Write-Warning "ESP 교체가 끝나지 않았다. 지금은 Linux 로 부팅하지 못할 수 있다. restore-esp-backup.ps1 로 되돌리거나 이 스크립트를 다시 실행할 것." }
+    throw
 }
-
-# 7) 부팅 항목 전환 (기존 항목 재사용, 없으면 생성) + 1회 부팅 순서. 여기까지 와야 새 묶음이 쓰인다.
-if (-not $id) {
-    $o = Invoke-Bcd /copy '{bootmgr}' /d $desc
-    if ("$o" -notmatch '(\{[0-9a-fA-F-]{36}\})') { throw "bcdedit /copy 실패: $o" }
-    $id = $Matches[1]
-}
-[void](Invoke-Bcd /set $id path "\gbgo\loader-$loaderId\grubaa64.efi")
-[void](Invoke-Bcd /set '{fwbootmgr}' bootsequence $id)
-"부팅 항목 $id"
-Invoke-Bcd /enum $id
-Invoke-Bcd /enum '{fwbootmgr}'
+"다음 1회 부팅: $newPath"
+"부팅에 성공하면 uname -r 출력을 넣어 setup-onetime-boot.ps1 -ConfirmBoot <버전> 을 실행할 것"
 if ($Reboot) { & "$Nat\shutdown.exe" /r /t 15 /c 'GBGO: one-time boot to Linux USB test'; '15초 후 재부팅' }

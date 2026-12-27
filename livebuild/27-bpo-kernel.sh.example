@@ -32,6 +32,9 @@ if [ -n "${GBGO_SNAPSHOT:-}" ]; then VALID=false; fi
 echo "deb $MIRROR trixie-backports main contrib non-free non-free-firmware" > "$R/etc/apt/sources.list.d/trixie-backports.list"
 rm -f "$R/etc/initramfs-tools/hooks/gbgo-fw"
 chr apt-get -o "Acquire::Check-Valid-Until=$VALID" update -qq
+# 버전 고정 도구. 다시 실행할 때는 이전 고정이 설치를 막으므로 먼저 푼다.
+install -m 755 /opt/gbgo-remote/livebuild/files/gbgo-kernel-hold "$R/usr/local/sbin/gbgo-kernel-hold"
+chr /usr/local/sbin/gbgo-kernel-hold unhold
 chr apt-get install -y -qq -t trixie-backports --no-install-recommends linux-image-arm64 linux-headers-arm64 >/dev/null
 chr apt-get clean
 KV=$(latest_kernel "$R")
@@ -45,4 +48,6 @@ tail -5 "$LOG"
 check_initrd "$R" "$KV"
 ls -la "$R/boot"
 [ "$(head -c 2 "$R/boot/vmlinuz-$KV")" = MZ ] || die "커널이 PE 형식이 아님: $KV"
+# ESP 의 커널과 USB 의 모듈이 어긋나지 않도록 커널·헤더를 고정한다.
+chr /usr/local/sbin/gbgo-kernel-hold hold || die "커널 패키지 고정 실패"
 record_packages "$R" "$B/rootfs-packages.tsv"

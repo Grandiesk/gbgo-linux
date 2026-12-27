@@ -31,11 +31,11 @@ class Base(unittest.TestCase):
 
 
 class Rootfs(Base):
-    def mmdebstrap(self, rc):
+    def mmdebstrap(self, rc, whole=False):
         write_exe(MOCK / 'mmdebstrap', f'''#!/bin/sh
 for a; do case "$a" in /root/*) t=$a;; esac; done
 echo "$@" > /tmp/mmdebstrap.args
-if [ {rc} = 0 ]; then cp -a /tmp/newroot "$t"; else mkdir -p "$t/boot"; : > "$t/boot/vmlinuz-partial"; fi
+if [ {rc} = 0 ] || [ {int(whole)} = 1 ]; then cp -a /tmp/newroot "$t"; else mkdir -p "$t/boot"; : > "$t/boot/vmlinuz-partial"; fi
 echo "mmdebstrap end"
 exit {rc}
 ''')
@@ -62,6 +62,13 @@ exit {rc}
         self.assertFails(run(LB / '10-rootfs.sh'))
         self.assertTrue((R / f'boot/vmlinuz-{KV1}').exists(), '실패했는데 기존 루트가 사라짐')
 
+    def test_mmdebstrap_failure_with_plausible_root(self):
+        """파일은 다 있어 보여도 종료 코드가 실패면 실패다."""
+        make_rootfs()
+        self.mmdebstrap(1, whole=True)
+        self.assertFails(run(LB / '10-rootfs.sh'))
+        self.assertTrue((R / f'boot/vmlinuz-{KV1}').exists(), '실패했는데 기존 루트가 바뀜')
+
     def test_success_records_versions(self):
         make_rootfs()
         self.mmdebstrap(0)
@@ -78,10 +85,12 @@ class Kernel(Base):
         super().setUp()
         make_rootfs()
         (R / 'etc/apt/sources.list.d').mkdir(parents=True)
+        (R / 'usr/local/sbin').mkdir(parents=True)
+        Path('/tmp/hold.log').unlink(missing_ok=True)
         # 네임스페이스에서는 proc/sysfs/dev 를 걸 수 없어 같은 자리에 빈 tmpfs 를 건다.
         write_exe(MOCK / 'mount', '#!/bin/sh\nfor a; do t=$a; done\nmkdir -p "$t"\nexec /usr/bin/mount -t tmpfs x "$t"\n')
 
-    def chroot(self, initramfs='exit 0'):
+    def chroot(self, initramfs='exit 0', hold_fails='-'):
         write_exe(MOCK / 'chroot', f'''#!/bin/sh
 r=$1; shift 3
 while case "$1" in *=*) true;; *) false;; esac; do shift; done
@@ -90,6 +99,7 @@ case "$c" in
   apt-get) exit 0 ;;
   update-initramfs) {initramfs} ;;
   lsinitramfs) exec /tmp/mock/lsinitramfs "$r$1" ;;
+  /usr/local/sbin/gbgo-kernel-hold) echo "$1" >> /tmp/hold.log; [ "$1" != "{hold_fails}" ] ;;
   *) exit 98 ;;
 esac
 ''')
@@ -101,6 +111,13 @@ esac
         self.chroot()
         self.assertOk(run(LB / '27-bpo-kernel.sh'))
         self.assertEqual(self.left(), [])
+
+    def test_kernel_is_held(self):
+        self.chroot()
+        self.assertOk(run(LB / '27-bpo-kernel.sh'))
+        self.assertEqual(Path('/tmp/hold.log').read_text().split(), ['unhold', 'hold'])
+        self.chroot(hold_fails='hold')
+        self.assertFails(run(LB / '27-bpo-kernel.sh'))
 
     def test_initramfs_failure(self):
         self.chroot('echo "E: mkinitramfs failure"; exit 1')
@@ -116,6 +133,61 @@ esac
         self.chroot('kill -TERM $PPID')
         self.assertFails(run(LB / '27-bpo-kernel.sh'))
         self.assertEqual(self.left(), [])
+
+
+class Hold(Base):
+    """실제 apt-mark, apt-get -s 를 가짜 dpkg 데이터베이스에 돌린다."""
+    OLD, NEW = '7.3.4+deb13', '7.3.10+deb13'
+
+    def setUp(self):
+        super().setUp()
+        self.d = Path('/tmp/apt')
+        subprocess.run(['rm', '-rf', str(self.d)], check=True)
+        for x in ('dpkg/updates', 'dpkg/info', 'state/lists/partial', 'cache/archives/partial', 'etc'):
+            (self.d / x).mkdir(parents=True)
+        self.auto, status = [], ''
+        def pkg(name, dep='', auto=True):
+            nonlocal status
+            status += f'Package: {name}\nStatus: install ok installed\nPriority: optional\nMaintainer: x\nArchitecture: all\nVersion: 1\n'
+            status += (f'Depends: {dep}\n' if dep else '') + 'Description: x\n\n'
+            if auto:
+                self.auto.append(name)
+        for v in (self.OLD, self.NEW):
+            pkg(f'linux-image-{v}-arm64', f'linux-modules-{v}-arm64')
+            pkg(f'linux-modules-{v}-arm64')
+            pkg(f'linux-headers-{v}-arm64', f'linux-headers-{v}-common, linux-kbuild-{v}')
+            pkg(f'linux-headers-{v}-common')
+            pkg(f'linux-kbuild-{v}')
+        pkg('linux-image-arm64', f'linux-image-{self.NEW}-arm64', False)
+        pkg('linux-headers-arm64', f'linux-headers-{self.NEW}-arm64', False)
+        pkg('linux-libc-dev', auto=False)
+        (self.d / 'dpkg/status').write_text(status)
+        (self.d / 'dpkg/available').write_text('')
+        (self.d / 'state/extended_states').write_text(''.join(f'Package: {p}\nArchitecture: amd64\nAuto-Installed: 1\n\n' for p in self.auto))
+        (self.d / 'apt.conf').write_text(f'Dir::State "{self.d}/state";\nDir::State::status "{self.d}/dpkg/status";\n'
+            f'Dir::Cache "{self.d}/cache";\nDir::Etc "{self.d}/etc";\nAPT::Sandbox::User "root";\n')
+        self.env = {'APT_CONFIG': str(self.d / 'apt.conf'), 'DPKG_ADMINDIR': str(self.d / 'dpkg')}
+        (MOCK / 'apt-get').unlink()   # 이 시험의 apt 는 위 폴더만 본다
+
+    def autoremove(self):
+        (self.d / 'sim.sh').write_text('exec apt-get -s autoremove\n')
+        p = run(self.d / 'sim.sh', env=self.env)
+        self.assertOk(p)
+        return [l.split()[1] for l in p.out.splitlines() if l.startswith('Remv ')]
+
+    def test_hold(self):
+        h = LB / 'files/gbgo-kernel-hold'
+        self.assertIn(f'linux-modules-{self.OLD}-arm64', self.autoremove(), '시험 준비가 옛 모듈 삭제를 재현하지 못함')
+        self.assertFails(run(h, 'check', env=self.env))
+        self.assertOk(run(h, 'hold', env=self.env))
+        self.assertOk(run(h, 'check', env=self.env))
+        self.assertEqual(self.autoremove(), [])
+        st = (self.d / 'dpkg/status').read_text()
+        self.assertEqual(st.count('Status: hold ok installed'), 12)
+        self.assertIn('Package: linux-libc-dev\nStatus: install ok', st)
+        self.assertOk(run(h, 'unhold', env=self.env))
+        self.assertFails(run(h, 'check', env=self.env))
+        self.assertEqual(self.autoremove(), [], '고정을 풀자 옛 모듈이 삭제 대상이 됨')
 
 
 class Image(Base):

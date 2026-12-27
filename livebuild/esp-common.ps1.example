@@ -1,0 +1,184 @@
+﻿# 내장 ESP 교체(setup-onetime-boot)와 복구(restore-esp-backup)의 공용 함수. 두 스크립트가 같은 폴더에서 읽는다.
+#
+# ESP 배치 (\gbgo\)
+#   vmlinuz-<sha256>, initrd-<sha256> : 커널·initrd 한 쌍
+#   pair.env                          : 쌍 기록(GRUB 환경 블록 1 KiB). 없거나 깨지면 GRUB 은 Windows 항목만 보인다.
+#   loader-<id>\                      : 부트로더 묶음(grubaa64.efi, grub.cfg, dtb\)
+# ESP 에는 한 쌍만 두고, 교체 전 \gbgo\ 전체와 부팅 항목 경로를 Windows 드라이브에 백업한다.
+# 교체 중에는 부팅 가능한 Linux 가 없을 수 있다. EFI\Microsoft 와 기본 부팅 순서는 건드리지 않는다.
+#
+# 백업 (<백업 폴더>\<시각>\)
+#   gbgo\, entry.txt, SHA256SUMS : 내용
+#   ready.txt                    : SHA256SUMS 의 해시. 전부 다시 읽어 확인한 뒤에만 생기며, 그 전에는 ESP 를 바꾸지 않는다.
+#   confirmed.txt                : 새 커널 부팅을 확인했다는 표시. 없으면 이 백업이 복구 지점이라 새 백업을 만들지 않는다.
+$ErrorActionPreference = 'Stop'
+$Nat = if (Test-Path 'C:\Windows\Sysnative') { 'C:\Windows\Sysnative' } else { 'C:\Windows\System32' }
+$Tools = 'C:\Example\gbgo-tools'
+$letter = 'S:'
+$BackupRoot = "$Tools\esp-backup"
+$G = "$letter\gbgo"
+$desc = 'GBGO Linux test'
+$known = '^(loader-[0-9a-f]{16}\\.*|vmlinuz[^\\]*|initrd[^\\]*|pair[^\\]*\.env|grub\.cfg|grubaa64\.efi|kernel-version[^\\]*|dtb\\.*)$'
+
+# --- 파일 ---
+function Get-Sha($f) { (Get-FileHash -LiteralPath $f -Algorithm SHA256).Hash.ToLower() }
+function Test-File($path, $hash) { (Test-Path -LiteralPath $path -PathType Leaf) -and ((Get-Sha $path) -eq $hash) }
+function Get-Size($path) { if (Test-Path -LiteralPath $path -PathType Leaf) { (Get-Item -LiteralPath $path).Length } else { 0 } }
+function Write-Flushed($path) {
+    # 파일 내용과 디렉터리 항목이 장치까지 내려간 뒤 돌아온다
+    $fs = [IO.File]::Open((Convert-Path -LiteralPath $path), [IO.FileMode]::Open, [IO.FileAccess]::ReadWrite)
+    try { $fs.Flush($true) } finally { $fs.Close() }
+}
+function New-Dir($d) { if (-not (Test-Path -LiteralPath $d)) { [void](New-Item -ItemType Directory -Path $d) } }
+function Add-File($from, $to, $hash) {
+    New-Dir (Split-Path $to)
+    Copy-Item -LiteralPath $from -Destination $to
+    Write-Flushed $to
+    if ((Get-Sha $to) -ne $hash) { throw "복사 검증 실패: $to" }
+}
+function Set-Text($path, $text, $encoding = 'ASCII') {
+    Set-Content -LiteralPath $path -Value $text -NoNewline -Encoding $encoding
+    Write-Flushed $path
+    if ((Get-Content -LiteralPath $path -Raw -Encoding $encoding) -cne $text) { throw "기록 확인 실패: $path" }
+}
+# 폴더 아래 모든 파일의 상대 경로
+function Get-Files($dir) {
+    if (-not (Test-Path -LiteralPath $dir)) { return }
+    $top = (Convert-Path -LiteralPath $dir).TrimEnd('\') + '\'
+    Get-ChildItem -LiteralPath $dir -Recurse -File -Force | ForEach-Object { (Convert-Path -LiteralPath $_.FullName).Substring($top.Length) } | Sort-Object
+}
+# "해시  ./경로" 목록을 읽어 $dir 아래 파일을 모두 확인하고 경로 -> 해시 표로 돌려준다
+function Read-Sums($dir) {
+    $sums = @{}
+    foreach ($line in (Get-Content -LiteralPath "$dir\SHA256SUMS" -Encoding UTF8 | Where-Object { $_ })) {
+        if ($line -notmatch '^([0-9a-f]{64})  (?:\./)?(.+)$') { throw "SHA256SUMS 형식 오류: $line" }
+        $h = $Matches[1]; $p = $Matches[2] -replace '/', '\'
+        if ($p -match '(^|\\)\.\.(\\|$)|^\\|:') { throw "SHA256SUMS 경로 오류: $p" }
+        if (-not (Test-File "$dir\$p" $h)) { throw "해시 불일치: $dir\$p" }
+        $sums[$p] = $h
+    }
+    if ($sums.Count -eq 0) { throw "SHA256SUMS 가 비어 있음: $dir" }
+    $sums
+}
+
+# --- 부팅 항목 ---
+function Invoke-Bcd { $o = & "$Nat\bcdedit.exe" @args; if ($LASTEXITCODE -ne 0) { throw "bcdedit $args 실패: $o" }; $o }
+function Get-BootEntry {
+    $r = @{ Id = $null; Path = ''; Armed = $false }
+    $fw = (Invoke-Bcd /enum firmware) -join "`n"
+    foreach ($blk in ($fw -split "`n\s*`n")) {
+        if ($blk -match "(?m)^\S.*\s$([regex]::Escape($desc))\s*$" -and $blk -match '(\{[0-9a-fA-F-]{36}\})') {
+            $r.Id = $Matches[1]
+            if ($blk -match '(?m)^path\s+(\S.*?)\s*$') { $r.Path = $Matches[1] }
+        }
+    }
+    if ($r.Id) { $r.Armed = $fw -match "(?m)^bootsequence\s+$([regex]::Escape($r.Id))" }
+    $r
+}
+function Set-BootPath($path) {
+    $e = Get-BootEntry
+    if (-not $e.Id) {
+        $o = Invoke-Bcd /copy '{bootmgr}' /d $desc
+        if ("$o" -notmatch '(\{[0-9a-fA-F-]{36}\})') { throw "bcdedit /copy 실패: $o" }
+        $e.Id = $Matches[1]
+    }
+    if ($e.Path -ne $path) { [void](Invoke-Bcd /set $e.Id path $path) }
+    $e = Get-BootEntry
+    if ($e.Path -ne $path) { throw "부팅 항목 경로 확인 실패: $($e.Path)" }
+}
+function Clear-BootOnce { if ((Get-BootEntry).Armed) { [void](Invoke-Bcd /deletevalue '{fwbootmgr}' bootsequence) } }
+function Set-BootOnce {
+    [void](Invoke-Bcd /set '{fwbootmgr}' bootsequence (Get-BootEntry).Id)
+    if (-not (Get-BootEntry).Armed) { throw '1회 부팅 설정 확인 실패' }
+}
+
+# --- ESP ---
+function Use-Esp([scriptblock]$body) {
+    $mounted = $false
+    if (-not (Test-Path "$letter\")) {
+        & "$Nat\mountvol.exe" $letter /S
+        if ($LASTEXITCODE -ne 0) { throw 'ESP 연결 실패' }
+        $mounted = $true
+    }
+    try {
+        if (-not (Test-Path "$letter\EFI\Microsoft\Boot\bootmgfw.efi")) { throw "$letter 가 Windows ESP 가 아님" }
+        . $body
+    } finally {
+        if ($mounted) { & "$Nat\mountvol.exe" $letter /D }
+    }
+}
+function Read-Record {
+    $r = @{ K = ''; I = ''; Kver = ''; Ok = $false }
+    if (-not (Test-Path -LiteralPath "$G\pair.env")) { return $r }
+    $t = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes((Convert-Path -LiteralPath "$G\pair.env")))
+    if ($t.Length -ne 1024 -or -not $t.StartsWith("# GRUB Environment Block`n")) { return $r }
+    if ($t -cmatch '(?m)^gbgo_kernel=(vmlinuz-[0-9a-f]{64})$') { $r.K = $Matches[1] }
+    if ($t -cmatch '(?m)^gbgo_initrd=(initrd-[0-9a-f]{64})$') { $r.I = $Matches[1] }
+    if ($t -cmatch '(?m)^gbgo_kver=(\S+)$') { $r.Kver = $Matches[1] }
+    $r.Ok = $r.K -and $r.I -and (Test-File "$G\$($r.K)" $r.K.Substring(8)) -and (Test-File "$G\$($r.I)" $r.I.Substring(7))
+    $r
+}
+# 삭제만으로는 언제 장치에 반영될지 알 수 없다. 내용을 먼저 무효로 덮어 내려보낸 뒤 지운다.
+function Clear-Record {
+    foreach ($p in @(Get-Files $G | Where-Object { $_ -match '^pair[^\\]*\.env$' })) {
+        Set-Text "$G\$p" ('#' * 1024)
+        Remove-Item -LiteralPath "$G\$p" -Force
+    }
+}
+function Remove-EspFiles($list) {
+    # 예전 배치의 grub.cfg 는 파일이 빠져도 항목을 보이므로 먼저 지운다
+    foreach ($p in ($list | Sort-Object { $_ -ne 'grub.cfg' }, { $_ })) { if (Test-Path -LiteralPath "$G\$p") { Remove-Item -LiteralPath "$G\$p" -Force } }
+    foreach ($d in @(Get-ChildItem $G -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^(loader-[0-9a-f]{16}|dtb)$' })) {
+        if (-not (Get-Files $d.FullName)) { Remove-Item -LiteralPath $d.FullName -Recurse -Force }
+    }
+}
+# 지울 파일($remove)을 뺀 뒤 $need 바이트가 들어가는지. 지우기 전에 부른다.
+function Assert-Space([long]$need, $remove, [long]$margin) {
+    $free = [long](Get-PSDrive $letter.TrimEnd(':')).Free
+    foreach ($p in $remove) { $free += Get-Size "$G\$p" }
+    Write-Output ('필요 {0:N1} MB / 옛 파일을 지운 뒤 여유 {1:N1} MB' -f ($need / 1MB), ($free / 1MB))
+    if ($need + $margin -gt $free) { throw "ESP 공간 부족 ($($need + $margin) 바이트 필요, $free 바이트 가능) — ESP 는 그대로 둠" }
+}
+
+# --- 백업 ---
+function Test-Backup($dir) {
+    if (-not (Test-Path -LiteralPath "$dir\ready.txt")) { throw "완성되지 않은 백업: $dir" }
+    if ((Get-Content -LiteralPath "$dir\ready.txt" -Raw).Trim() -ne (Get-Sha "$dir\SHA256SUMS")) { throw "백업 목록이 손상됨: $dir" }
+    $sums = Read-Sums $dir
+    if (-not $sums['entry.txt']) { throw "백업에 부팅 항목 기록이 없음: $dir" }
+    $sums
+}
+# 아직 부팅 확인이 끝나지 않은 교체의 복구 지점. 손상됐으면 덮어쓰지 않고 멈춘다.
+function Get-PendingBackup {
+    if (-not (Test-Path -LiteralPath $BackupRoot)) { return }
+    $p = @(Get-ChildItem -LiteralPath $BackupRoot -Directory | Where-Object {
+        (Test-Path -LiteralPath "$($_.FullName)\ready.txt") -and -not (Test-Path -LiteralPath "$($_.FullName)\confirmed.txt") })
+    if ($p.Count -gt 1) { throw "확인되지 않은 백업이 여러 개: $($p.Name -join ', ')" }
+    if ($p.Count -eq 1) { [void](Test-Backup $p[0].FullName); $p[0].FullName }
+}
+function New-Backup($entry) {
+    if ((Split-Path $BackupRoot -Qualifier) -eq $letter) { throw '백업 폴더가 ESP 안에 있음' }
+    $name = Get-Date -Format 'yyyyMMdd-HHmmss'; $dir = "$BackupRoot\$name"; $n = 1
+    while (Test-Path -LiteralPath $dir) { $n++; $dir = "$BackupRoot\$name-$n" }
+    New-Dir $BackupRoot; New-Dir $dir
+    $lines = @()
+    foreach ($p in @(Get-Files $G)) {
+        $h = Get-Sha "$G\$p"
+        Add-File "$G\$p" "$dir\gbgo\$p" $h
+        $lines += "$h  ./gbgo/$($p -replace '\\', '/')"
+    }
+    Set-Text "$dir\entry.txt" "$($entry.Path)`n"
+    $lines += "$(Get-Sha "$dir\entry.txt")  ./entry.txt"
+    Set-Text "$dir\SHA256SUMS" (($lines -join "`n") + "`n") 'UTF8'
+    # 목록과 파일을 전부 다시 읽고, 그 사이 ESP 가 바뀌지 않았는지도 본다
+    $sums = Read-Sums $dir
+    $esp = @(Get-Files $G)
+    if ($sums.Count -ne $lines.Count -or $esp.Count -ne $lines.Count - 1) { throw '백업 파일 수가 ESP 와 다름' }
+    foreach ($p in $esp) { if (-not (Test-File "$G\$p" $sums["gbgo\$p"])) { throw "백업이 ESP 와 다름: $p" } }
+    # NTFS 의 이름 바꾸기로 한 번에 나타나게 한다
+    Set-Text "$dir\ready.tmp" (Get-Sha "$dir\SHA256SUMS")
+    Rename-Item -LiteralPath "$dir\ready.tmp" -NewName 'ready.txt'
+    Write-Flushed "$dir\ready.txt"
+    [void](Test-Backup $dir)
+    $dir
+}

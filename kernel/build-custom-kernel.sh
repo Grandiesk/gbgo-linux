@@ -151,7 +151,7 @@ if [ -d "$ROOT/out/internal-esp/gbgo" ]; then
   cp -f "$KOUT/arch/arm64/boot/dts/qcom/sc7180-samsung-galaxy-book-go-lte-usbc-test.dtb" "$OUT_ESP_DIR/gbgo/dtb/lte-usbc-test.dtb"
   # 시험 커널은 부트로더 묶음(\gbgo\loader-<id>)에 들어가고, 기존 커널·initrd 쌍은 그대로 복구 항목이 된다.
   {
-  cat "$ROOT/livebuild/files/grub-pairs.cfg"
+  cat "$ROOT/livebuild/files/grub-pair.cfg"
   cat <<GRUBEOF
 set timeout=3
 set default=0
@@ -162,10 +162,10 @@ menuentry "1) Galaxy Book Go LTE — Custom $KREL (Zero-Initrd)" {
 	devicetree \${gbgo_loader}/dtb/lte-full.dtb
 	linux \${gbgo_loader}/vmlinuz-custom root=LABEL=GBGO-ROOT rootwait ro clk_ignore_unused pd_ignore_unused msm.transparent_hugepage=0 console=tty0 panic=10 loglevel=4
 }
-if [ "\${gen}" -gt 0 ]; then
+if [ -n "\${have_pair}" ]; then
 menuentry "2) Debian Official Fallback (kernel + initrd pair)" {
 	devicetree \${gbgo_loader}/dtb/lte-full.dtb
-	linux \${kernel} root=LABEL=GBGO-ROOT rootwait ro clk_ignore_unused pd_ignore_unused msm.transparent_hugepage=0 console=tty0 panic=10 loglevel=4 gbgo.pair=\${pair}
+	linux \${kernel} root=LABEL=GBGO-ROOT rootwait ro clk_ignore_unused pd_ignore_unused msm.transparent_hugepage=0 console=tty0 panic=10 loglevel=4
 	initrd \${initrd}
 }
 fi

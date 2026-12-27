@@ -29,7 +29,8 @@ chk "DTB IPA 1 MiB·충전기"     "fdtget -t x $O/dtb/lte-full.dtb /reserved-me
 chk "bq25710·ps8743 DKMS"     "ls $R/lib/modules/*/updates/dkms/bq25710_charger.ko* && ls $R/lib/modules/*/updates/dkms/ps8743_mux.ko*"
 chk "충전 상한 85%"            "grep -q charge_limit=85 $R/etc/modprobe.d/bq25710.conf"
 chk "gbgo-powerlog 타이머"     "[ -L $R/etc/systemd/system/timers.target.wants/gbgo-powerlog.timer ]"
-chk "커널헤더·ESP 자동동기화"  "grep -A2 '^Package: linux-headers-arm64$' $R/var/lib/dpkg/status | grep -q 'install ok installed' && [ -x $R/usr/local/sbin/gbgo-sync-esp ] && [ -x $R/etc/initramfs/post-update.d/99-gbgo-esp ]"
+chk "커널헤더·ESP 갱신 알림"  "grep -A2 '^Package: linux-headers-arm64$' $R/var/lib/dpkg/status | grep -Eq '(install|hold) ok installed' && [ -x $R/usr/local/sbin/gbgo-sync-esp ] && [ -x $R/etc/initramfs/post-update.d/99-gbgo-esp ]"
+chk "커널 버전 고정"            "( for p in linux-image-arm64 linux-headers-arm64; do grep -A2 \"^Package: \$p\$\" $R/var/lib/dpkg/status | grep -q 'hold ok installed' || exit 1; done )"
 chk "내장ESP 패키지 해시"        "[ -s $O/loader-id ] && cd $O/.. && sha256sum -c --quiet SHA256SUMS"
 
 [ "$bad" = 0 ] || { echo "실패 $bad개" >&2; exit 1; }

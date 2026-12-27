@@ -1,0 +1,24 @@
+#!/bin/sh
+# 커널 패키지 버전 고정. ESP 의 커널은 Windows 에서만 바꾸므로 apt 가 커널이나 모듈을 바꾸거나 지우면 안 된다.
+#   gbgo-kernel-hold hold     설치된 커널·헤더(메타패키지와 버전별 패키지)를 고정하고 수동 설치로 표시
+#   gbgo-kernel-hold unhold   직접 갱신하기 전에 고정만 해제. 수동 표시는 남아 옛 모듈이 autoremove 되지 않는다.
+#   gbgo-kernel-hold check    모두 고정돼 있으면 0
+# 고정해 둔 동안에는 커널 보안 업데이트도 자동으로 들어오지 않는다.
+set -eu
+pkgs=$(dpkg-query -W -f='${db:Status-Status} ${Package}\n' |
+  sed -nE 's/^installed (linux-(image|headers|modules|base|binary|kbuild)-([0-9].*|arm64))$/\1/p')
+case "$pkgs" in *linux-image-*) ;; *) echo "gbgo-kernel-hold: 설치된 커널 패키지가 없음" >&2; exit 1 ;; esac
+check() {
+  held=$(apt-mark showhold)
+  auto=$(apt-mark showauto)
+  for p in $pkgs; do
+    printf '%s\n' "$held" | grep -Fxq "$p" || { echo "고정되지 않음: $p" >&2; return 1; }
+    if printf '%s\n' "$auto" | grep -Fxq "$p"; then echo "자동 설치로 표시됨: $p" >&2; return 1; fi
+  done
+}
+case "${1:-}" in
+  hold) apt-mark manual $pkgs >/dev/null; apt-mark hold $pkgs; check ;;
+  unhold) apt-mark manual $pkgs >/dev/null; apt-mark unhold $pkgs ;;
+  check) check ;;
+  *) echo "usage: gbgo-kernel-hold hold|unhold|check" >&2; exit 2 ;;
+esac
