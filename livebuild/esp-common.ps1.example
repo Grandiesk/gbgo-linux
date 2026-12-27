@@ -145,19 +145,23 @@ function Read-Record {
     $r.Ok = $r.K -and $r.I -and (Test-File "$G\$($r.K)" $r.K.Substring(8)) -and (Test-File "$G\$($r.I)" $r.I.Substring(7))
     $r
 }
-# 지금 \gbgo\ 의 상태. 예전 배치에는 해시 기록이 없어 필요한 파일이 있는지만 본다.
+# 지금 \gbgo\ 의 상태. 온전한지는 ESP 파일로만 판단하고 펌웨어 부팅 항목은 보지 않는다.
+# 예전 배치에는 해시 기록이 없어 필요한 파일이 있는지만 본다.
+# Loader = 이 상태로 부팅할 때 쓸 부트로더. 부팅 항목이 ESP 의 부트로더를 가리키면 그것, 아니면 파일에서 찾는다.
 function Get-EspState($entry) {
     $files = @(Get-Files $G | Where-Object { $_ -match $known })
-    $r = @{ State = 'damaged'; K = ''; I = ''; Kver = '' }
+    $r = @{ State = 'damaged'; K = ''; I = ''; Kver = ''; Loader = '' }
     if (-not $files) { $r.State = 'empty'; return $r }
     if ($files -contains 'pair.env') {
         $rec = Read-Record; $r.K = $rec.K; $r.I = $rec.I; $r.Kver = $rec.Kver; $ok = $rec.Ok
-        $ok = $ok -and @($files | Where-Object { $_ -match '^loader-[^\\]+\\grub\.cfg$' -and (Get-Size "$G\$_") })
+        $found = @($files | Where-Object { $_ -match '^loader-[^\\]+\\grubaa64\.efi$' -and (Get-Size "$G\$(Split-Path $_)\grub.cfg") })
     } else {
         $ok = (Get-Size "$G\vmlinuz") -and (Get-Size "$G\initrd.img") -and (Get-Size "$G\grub.cfg")
+        $found = @('grubaa64.efi')
         if (Get-Size "$G\kernel-version.txt") { $r.Kver = (Get-Content -LiteralPath "$G\kernel-version.txt" -Raw).Trim() }
     }
-    if ($ok -and (Test-EspLoader $entry.Path)) { $r.State = 'linux' }
+    $r.Loader = if (Test-EspLoader $entry.Path) { $entry.Path } else { @($found | ForEach-Object { "\gbgo\$_" } | Where-Object { Test-EspLoader $_ })[0] }
+    if ($ok -and $r.Loader) { $r.State = 'linux' }
     $r
 }
 function Test-EspLoader($path) { $path -match '^\\gbgo\\' -and (Get-Size "$letter$path") -gt 0 }
@@ -185,6 +189,8 @@ function Assert-Space([long]$need, $remove, [long]$margin) {
 
 # --- 백업 ---
 function Read-Info($dir) {
+    if ((Get-Content -LiteralPath "$dir\ready.txt" -Raw) -ne (Get-Sha "$dir\SHA256SUMS") -or
+        (Get-Content -LiteralPath "$dir\SHA256SUMS" -Raw) -notmatch "(?m)^$(Get-Sha "$dir\info.txt")  \./info\.txt\r?$") { throw "백업 정보가 손상됨: $dir" }
     $i = @{ Dir = $dir; Name = (Split-Path $dir -Leaf); Closed = (Test-Path -LiteralPath "$dir\closed.txt") }
     foreach ($line in (Get-Content -LiteralPath "$dir\info.txt" -Encoding ASCII)) { if ($line -match '^([a-z]+)=(.*)$') { $i[$Matches[1]] = $Matches[2].Trim() } }
     if ($i.esp -notmatch '^\{[0-9a-f-]{36}\}$' -or $i.role -notin 'recovery', 'extra' -or $i.state -notin 'linux', 'damaged', 'empty') { throw "백업 정보가 손상됨: $dir" }
@@ -193,9 +199,13 @@ function Read-Info($dir) {
 }
 function Get-BootedFile($k, $i) { "$BackupRoot\booted-$($k -replace '^vmlinuz-(.{16}).*$', '$1')-$($i -replace '^initrd-(.{16}).*$', '$1').txt" }
 # 완성된 백업 모두. 내용 검증은 쓰는 쪽에서 Test-Backup 으로 한다.
+# 정보를 믿을 수 없는 백업은 Broken 으로만 표시한다. esp 값이 없어 목록이나 지우기 판단에 쓰이지 않는다.
 function Get-Backups {
     if (-not (Test-Path -LiteralPath $BackupRoot)) { return }
-    Get-ChildItem -LiteralPath $BackupRoot -Directory | Sort-Object Name | Where-Object { Test-Path -LiteralPath "$($_.FullName)\ready.txt" } | ForEach-Object { Read-Info $_.FullName }
+    Get-ChildItem -LiteralPath $BackupRoot -Directory | Sort-Object Name | Where-Object { Test-Path -LiteralPath "$($_.FullName)\ready.txt" } | ForEach-Object {
+        $d = $_
+        try { Read-Info $d.FullName } catch { @{ Name = $d.Name; Dir = $d.FullName; Broken = $true } }
+    }
 }
 function Format-Backup($b) {
     $s = @{ linux = "커널 $($b.kver)"; damaged = '온전하지 않은 ESP'; empty = 'Linux 없음' }[$b.state]
@@ -209,13 +219,24 @@ function Test-Backup($dir) {
     if (-not $sums['info.txt']) { throw "백업 정보가 목록에 없음: $dir" }
     $sums
 }
+function Get-BrokenHelp($broken) {
+    $to = "$Tools\esp-backup-broken"
+    $ok = @(Get-Backups | Where-Object { $_.esp -eq $EspId -and $_.Name -notin $broken.Name } | ForEach-Object { "  -Backup $($_.Name)   ($(Format-Backup $_))" })
+    @("깨진 백업이 있어 자동으로 진행하지 않음. ESP 는 그대로 둠:") + @($broken | ForEach-Object { "  $($_.Dir)" }) +
+    '지우지 말고 백업 폴더 밖으로 옮긴 뒤 다시 실행할 것:' + "  New-Item -ItemType Directory -Force '$to'" + @($broken | ForEach-Object { "  Move-Item '$($_.Dir)' '$to'" }) +
+    '옮긴 것이 현재 복구 지점이었다면 기본 복구 대상이 없어진다. 그때는 아래처럼 지정해 복구한다. 옮기지 않아도 지정 복구는 된다.' + $(if ($ok) { $ok } else { '  (지정할 수 있는 다른 백업 없음)' }) -join "`n"
+}
 # 아직 부팅 확인이 끝나지 않은 교체의 복구 지점. 손상됐거나 다른 ESP 의 것이면 덮어쓰지 않고 멈춘다.
 function Get-RecoveryPoint {
-    $p = @(Get-Backups | Where-Object { $_.role -eq 'recovery' -and -not $_.Closed })
+    $all = @(Get-Backups)
+    # 깨진 것이 현재 복구 지점이었을 수 있으므로 자동으로 고르지 않는다
+    $broken = @($all | Where-Object { $_.Broken })
+    if ($broken) { throw (Get-BrokenHelp $broken) }
+    $p = @($all | Where-Object { $_.role -eq 'recovery' -and -not $_.Closed })
     if ($p.Count -gt 1) { throw "복구 지점이 여러 개: $(($p | ForEach-Object { $_.Name }) -join ', ')" }
     if ($p.Count -eq 0) { return }
     if ($p[0].esp -ne $EspId) { throw "복구 지점 $($p[0].Name) 은 다른 ESP $($p[0].esp) 의 백업임 (지금 $EspId). 자동으로 진행하지 않음" }
-    [void](Test-Backup $p[0].Dir)
+    try { [void](Test-Backup $p[0].Dir) } catch { throw "$_`n$(Get-BrokenHelp $p)" }
     $p[0]
 }
 function New-Backup($entry, $role) {
@@ -240,7 +261,7 @@ function New-Backup($entry, $role) {
         Add-File "$G\$p" "$dir\gbgo\$p" $h
         $lines += "$h  ./gbgo/$($p -replace '\\', '/')"
     }
-    Set-Text "$dir\info.txt" "esp=$EspId`nrole=$role`nstate=$($now.State)`nkver=$($now.Kver)`nkernel=$($now.K)`ninitrd=$($now.I)`npath=$($entry.Path)`n"
+    Set-Text "$dir\info.txt" "esp=$EspId`nrole=$role`nstate=$($now.State)`nkver=$($now.Kver)`nkernel=$($now.K)`ninitrd=$($now.I)`npath=$($now.Loader)`n"
     $lines += "$(Get-Sha "$dir\info.txt")  ./info.txt"
     Set-Text "$dir\SHA256SUMS" (($lines -join "`n") + "`n") 'UTF8'
     # 목록과 파일을 전부 다시 읽고, 그 사이 ESP 가 바뀌지 않았는지도 본다

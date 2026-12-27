@@ -50,6 +50,14 @@ MUTANTS = [
     ('SHA256SUMS 경로 이탈 확인 생략', COMMON, '''if ($p -match '(^|\\\\)\\.\\.(\\\\|$)|^\\\\|:') {''', 'if ($false) {', 'setup-guard', '경로 이탈'),
     ('-BootOnly 부트로더 확인 생략', SETUP, 'if (-not (Test-EspLoader $e.Path)) {', 'if ($false) {', 'setup-guard', '부트로더가 없으면'),
     ('-ConfirmBoot 쌍 확인 생략', SETUP, "if (-not $r.Ok) { throw 'ESP 의 커널·initrd 쌍이 온전하지 않음' }", '', 'setup-guard', '깨진 쌍은'),
+    # 부팅 항목이 없는 ESP, 깨진 백업
+    ('온전함을 부팅 항목으로 판단', COMMON, "if ($ok -and $r.Loader) {", "if ($ok -and (Test-EspLoader $entry.Path)) {", 'setup-broken', '복구 지점 생성'),
+    ('부트로더를 파일에서 찾지 않음', COMMON, 'path=$($now.Loader)`n"', 'path=$($entry.Path)`n"', 'setup-broken', '복구하면 부트로더를 가리킴'),
+    ('깨진 백업 하나가 지정 복구를 막음', COMMON, 'catch { @{ Name = $d.Name; Dir = $d.FullName; Broken = $true } }', 'catch { throw }', 'setup-broken', '다른 백업을 지정하면 경고하고 진행'),
+    ('깨진 백업이 있어도 자동 복구', COMMON, 'if ($broken) {', 'if ($false) {', 'setup-broken', '기본 복구는 멈추고 안내'),
+    ('백업 정보의 해시 확인 생략', COMMON, '''"(?m)^$(Get-Sha "$dir\\info.txt")  \\./info\\.txt\\r?$"''', "'.'", 'setup-broken', '옛 백업의 info.txt 손상: 기본 복구'),
+    ('검증에 실패한 백업을 지우기 근거로 인정', COMMON, 'catch { Write-Warning "쓸 수 없는 백업: $_"; continue }', '''catch { $sums = @{}; foreach ($l in Get-Content "$($b.Dir)\\SHA256SUMS") { $sums[$l.Substring(66)] = $l.Substring(0, 64) } }''', 'setup-broken', '깨진 백업(vmlinuz-*)은 지우기 근거가 아님'),
+    ('되돌린 쌍 재확인 생략', RESTORE, "if ((Get-EspState $entry).State -ne 'linux' -or -not (Test-EspLoader $entry.Path)) {", 'if ($false) {', 'setup-broken', '손상되면 1회 부팅을 걸지 않음'),
     # Flush 는 호출 여부만 본다
     ('Flush 호출 삭제', COMMON, '$fs.Flush($true)', '', 'setup-guard', 'Flush 호출이 없음'),
     ('복사 뒤 Flush 생략', COMMON, '    Write-Flushed $to\n', '', 'setup-guard', 'Flush 누락'),
@@ -80,7 +88,7 @@ def run(m):
 if __name__ == '__main__':
     sys.stdout.reconfigure(encoding='utf-8')
     pick = [m for m in MUTANTS if len(sys.argv) < 2 or sys.argv[1] in m[0]]
-    with ThreadPoolExecutor(6) as ex:
+    with ThreadPoolExecutor(8) as ex:
         res = list(ex.map(run, pick))
     for name, ok, why in res:
         print(f'{"검출" if ok else "놓침"}  {name} — {why[:170]}')

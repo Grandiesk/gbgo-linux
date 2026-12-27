@@ -4,6 +4,7 @@
 #   fail-<초기 상태>                교체의 모든 명령 실패·내용 손상 지점에서 복구
 #   restore-<초기 상태>-<end|mid>   복구 자체의 모든 중단·실패 지점. end = 교체가 끝난 상태, mid = 새 파일을 쓰다 만 상태에서 출발
 #   guard                          지금 ESP 의 커널 보호, ESP 볼륨 확인, 백업 구분
+#   broken                         부팅 항목이 없는 ESP, 깨진 백업, 확인 뒤 손상
 #   cases                          그 밖의 경우
 param([string]$Tree, [Parameter(Mandatory)][string]$Packages, [Parameter(Mandatory)][string]$Python, [Parameter(Mandatory)][string]$Part)
 if (-not $Tree) { $Tree = Split-Path $PSScriptRoot }
@@ -40,7 +41,10 @@ static class P { static int Main(string[] a) {
   string t = File.ReadAllText(s), id = "{11111111-2222-3333-4444-555555555555}";
   if (a[0] == "/enum") { Console.WriteLine(t); return 0; }
   if (a[0] == "/copy") { t += "\nFirmware Application (101fffff)\n---\nidentifier              " + id + "\npath                    \\EFI\\Microsoft\\Boot\\bootmgfw.efi\ndescription             GBGO Linux test\n"; Console.WriteLine("copied to " + id); }
-  else if (a[0] == "/set" && a[1] == id && a[2] == "path") t = Regex.Replace(t, "(" + Regex.Escape(id) + "\npath +).*", m => m.Groups[1].Value + a[3]);
+  else if (a[0] == "/set" && a[1] == id && a[2] == "path") {
+    string c = Path.Combine(d, "corrupt.txt");   // 경로를 바꾸는 순간 ESP 의 파일 하나를 망가뜨린다
+    if (File.Exists(c)) { File.AppendAllText(Path.Combine(d, "esp", "gbgo", File.ReadAllText(c)), "x"); File.Delete(c); }
+    t = Regex.Replace(t, "(" + Regex.Escape(id) + "\npath +).*", m => m.Groups[1].Value + a[3]); }
   else if (a[0] == "/set" && a[1] == "{fwbootmgr}" && a[2] == "bootsequence" && a[3] == id) t = Regex.Replace(t, "bootsequence .*\n", "").Replace("timeout ", "bootsequence            " + id + "\ntimeout ");
   else if (a[0] == "/deletevalue" && a[1] == "{fwbootmgr}" && a[2] == "bootsequence" && t.Contains("bootsequence")) t = Regex.Replace(t, "bootsequence .*\n", "");
   else { Console.WriteLine("unexpected"); return 98; }
@@ -153,7 +157,7 @@ function Set-Fail($n) { [IO.File]::WriteAllText("$work\fail.txt", "$n") }
 # windows = Windows 파일만, legacy = 예전 배치, one = 패키지 one 이 설치되고 부팅까지 확인된 상태
 function Reset-Esp($initial) {
     $global:t_mode = ''; $global:t_free = 200MB; $global:t_winFree = 1GB; $global:t_hit = $false; Set-Fail ''
-    $global:t_onStep = $null; Set-Volume $vol; $global:t_diskSystem = $true; $global:t_parts = @((New-Part $vol $true), (New-Part $otherVol $false), (New-Part '{dddddddd-0000-0000-0000-000000000004}' $false '{ebd0a0a2-b9e5-4433-87c0-68b6b72699c7}'))
+    [IO.File]::Delete("$work\corrupt.txt"); $global:t_onStep = $null; Set-Volume $vol; $global:t_diskSystem = $true; $global:t_parts = @((New-Part $vol $true), (New-Part $otherVol $false), (New-Part '{dddddddd-0000-0000-0000-000000000004}' $false '{ebd0a0a2-b9e5-4433-87c0-68b6b72699c7}'))
     Clear-Dir "$work\esp"; Clear-Dir "$work\snaps"; Clear-Dir "$work\tools\esp-backup"
     [void][IO.Directory]::CreateDirectory("$work\esp\EFI\Microsoft\Boot")
     [IO.File]::WriteAllText("$work\esp\EFI\Microsoft\Boot\bootmgfw.efi", 'windows')
@@ -184,6 +188,11 @@ function Test-Exists($name) {
         if (-not (Test-Saved $h) -and -not @(Get-ChildItem "$work\esp\gbgo" -Recurse -File -ErrorAction SilentlyContinue | Where-Object { (Get-FileHash -LiteralPath $_.FullName).Hash.ToLower() -eq $h })) { return $false }
     }
     $true
+}
+# 패키지의 커널과 initrd 가 지금 ESP 에 있는지
+function Test-OnEsp($name) {
+    $on = @(Get-ChildItem "$work\esp\gbgo" -Recurse -File | ForEach-Object { (Get-FileHash -LiteralPath $_.FullName).Hash.ToLower() })
+    -not @(Get-PackageHashes $name | Where-Object { $on -notcontains $_ })
 }
 function Load-Snap($d) {
     foreach ($x in 'esp', 'esp-backup') {
@@ -219,7 +228,7 @@ function Get-Snaps { @(Get-ChildItem "$work\snaps" -Directory | Sort-Object Name
 
 try {
     $kind, $from, $start = $Part -split '-'
-    if ($kind -notin 'stop', 'fail', 'restore', 'cases', 'guard') { throw "모르는 Part: $Part" }
+    if ($kind -notin 'stop', 'fail', 'restore', 'cases', 'guard', 'broken') { throw "모르는 Part: $Part" }
     if ($kind -eq 'stop') {
         Reset-Esp $from; Use-Package 'two'; $global:t_mode = 'snap'; Install
         $global:t_step = 999; Save-Snap 'end'
@@ -381,6 +390,61 @@ try {
         Restore @{ BootOnce = $true }
         Check '온전히 되돌리면 1회 부팅' (-not $global:t_err -and (Get-Bcd).Armed) $global:t_err
 
+    }
+
+    if ($Part -eq 'broken') {
+        # ESP 파일은 온전한데 펌웨어의 Linux 항목이 없거나 다른 곳을 가리킴
+        foreach ($from in 'one', 'legacy') { foreach ($w in '없음', 'Windows 를 가리킴', '없는 부트로더를 가리킴') {
+            Reset-Esp $from; $path = (Get-Bcd).Path; Invoke-Clear
+            $t = [IO.File]::ReadAllText("$work\bcd.txt")
+            $t = switch ($w) { '없음' { ($t -split "`nFirmware App")[0] } 'Windows 를 가리킴' { $t.Replace($path, '\EFI\Microsoft\Boot\bootmgfw.efi') } default { $t.Replace($path, '\gbgo\loader-0000000000000000\grubaa64.efi') } }
+            [IO.File]::WriteAllText("$work\bcd.txt", $t)
+            Use-Package 'two'; Install; $e = $global:t_err; $b = Get-BackupDirs; $i = if ($b) { [IO.File]::ReadAllText("$($b[0].FullName)\info.txt") }
+            Check "$from, 부팅 항목 $w`: 복구 지점 생성" (-not $e -and $b.Count -eq 1 -and $i -match 'role=recovery' -and $i -match 'state=linux') "$e $($i -replace '\s+', ' ')"
+            Restore; $e = $global:t_err; $d = Get-Diff; if ($d -match '경로') { $d = '' }
+            Check "$from, 부팅 항목 $w`: 복구하면 부트로더를 가리킴" (-not $e -and -not $d -and (Get-Bcd).Path -eq $path) "$e $d $((Get-Bcd).Path)"
+            if ($from -eq 'one') { Install @{ BootOnly = $true } } else { Restore @{ BootOnce = $true } }
+            Check "$from, 부팅 항목 $w`: 복구 뒤 1회 부팅" (-not $global:t_err -and (Get-Bcd).Armed) $global:t_err
+        } }
+
+        # 관계없는 옛 백업이 깨져 있음
+        foreach ($f in 'info.txt', 'ready.txt', 'SHA256SUMS', 'info 비어 있음') {
+            Reset-Esp 'one'; Use-Package 'two'; Install; Install @{ ConfirmBoot = '7.3.10+deb13-arm64' }; Use-Package 'three'; Install
+            $old, $new = Get-BackupDirs
+            if ($f -eq 'info 비어 있음') { [IO.File]::WriteAllText("$($old.FullName)\info.txt", '') } else { [IO.File]::AppendAllText("$($old.FullName)\$f", 'x') }
+            $t = Get-Tree "$work\esp"; Restore
+            Check "옛 백업의 $f 손상: 기본 복구는 멈추고 안내" ($global:t_err -match [regex]::Escape($old.FullName) -and $global:t_err -match 'Move-Item' -and $global:t_err -match "-Backup $($new.Name)" -and (Get-Tree "$work\esp") -eq $t) $global:t_err
+            Restore @{ Backup = $old.Name }
+            Check "옛 백업의 $f 손상: 그 백업을 지정하면 멈춤" ($global:t_err -and (Get-Tree "$work\esp") -eq $t) '진행함'
+            Restore @{ Backup = $new.Name }
+            Check "옛 백업의 $f 손상: 다른 백업을 지정하면 경고하고 진행" (-not $global:t_err -and $global:t_out -match $old.Name -and (Test-OnEsp 'two')) $global:t_err
+            # 안내대로 옮기면 기본 복구가 다시 된다
+            Use-Package 'three'; [IO.Directory]::CreateDirectory("$work\tools\esp-backup-broken") | Out-Null; [IO.Directory]::Move($old.FullName, "$work\tools\esp-backup-broken\$($old.Name)")
+            Install; $e = $global:t_err; Restore
+            Check "옛 백업의 $f 손상: 옮긴 뒤 기본 복구" (-not $e -and -not $global:t_err -and (Test-OnEsp 'two')) "$e $($global:t_err)"
+        }
+
+        # 지금 커널이 든 유일한 백업이 깨져 있으면 근거로 쓰지 않고 다시 보관한다
+        foreach ($f in 'vmlinuz-*', 'initrd-*', 'info.txt') {
+            Reset-Esp 'windows'; Use-Package 'one'; Install; Use-Package 'two'; Install
+            $x = @(Get-BackupDirs | Where-Object { [IO.File]::ReadAllText("$($_.FullName)\info.txt") -match 'role=extra' })[0]
+            Restore @{ Backup = $x.Name }; $e = $global:t_err
+            [IO.File]::AppendAllText((Get-ChildItem $x.FullName -Recurse -File -Filter $f).FullName, 'x')
+            $n = (Get-BackupDirs).Count
+            if ($f -eq 'info.txt') { $y = @(Get-BackupDirs | Where-Object { $_.Name -ne $x.Name -and [IO.File]::ReadAllText("$($_.FullName)\info.txt") -match 'role=extra' })[0]; Restore @{ Backup = $y.Name } } else { Use-Package 'three'; Install }
+            Check "깨진 백업($f)은 지우기 근거가 아님" (-not $e -and -not $global:t_err -and (Test-Exists 'one') -and (Get-BackupDirs).Count -eq $n + 1) "$e $($global:t_err) 백업 $n -> $((Get-BackupDirs).Count)"
+        }
+
+        # 파일 확인이 끝난 뒤 1회 부팅을 걸기 전에 ESP 가 손상됨
+        foreach ($f in 'vmlinuz-*', 'initrd-*') {
+            Reset-Esp 'one'; $k = Get-ChildItem "$work\esp\gbgo" -Recurse -File -Filter $f; Use-Package 'two'; Install; Invoke-Clear
+            [IO.File]::WriteAllText("$work\corrupt.txt", $k.Name); Restore @{ BootOnce = $true }
+            Check "되돌린 $f 가 손상되면 1회 부팅을 걸지 않음" ($global:t_err -match '온전하지 않아' -and -not (Get-Bcd).Armed) "$($global:t_err) 1회 부팅=$((Get-Bcd).Armed)"
+        }
+
+    }
+
+    if ($Part -eq 'guard') {
         # -ConfirmBoot, -BootOnly 의 확인
         Reset-Esp 'one'; Use-Package 'two'; Install; [IO.File]::AppendAllText((Get-ChildItem "$work\esp\gbgo" -Filter 'vmlinuz-*').FullName, 'x'); Install @{ ConfirmBoot = '7.3.10+deb13-arm64' }
         Check '깨진 쌍은 부팅 확인할 수 없음' ($global:t_err -match '온전하지 않' -and -not @(Get-ChildItem "$work\tools\esp-backup" -Recurse -File | Where-Object { $_.Name -match '^(closed|booted)' }).Count) $global:t_err

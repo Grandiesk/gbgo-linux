@@ -83,7 +83,7 @@ if command -v powershell.exe >/dev/null 2>&1 && command -v cygpath >/dev/null 2>
     mkdir "$T/packages"
     if on_linux "$RUNNER" sh "python3 make_packages.py" < "$T/src.tar" > "$T/packages.tar" && tar -C "$T/packages" -xf "$T/packages.tar"; then
       for part in stop-legacy stop-one stop-windows fail-legacy fail-one fail-windows \
-        restore-legacy-end restore-legacy-mid restore-one-end restore-one-mid guard cases; do
+        restore-legacy-end restore-legacy-mid restore-one-end restore-one-mid guard broken cases; do
         job "setup-$part" ps tests/setup.tests.ps1 -Packages "$(cygpath -w "$T/packages")" -Python "$(cygpath -w "$PY")" -Part "$part"
       done
     else

@@ -16,6 +16,7 @@ Use-Esp {
         $dir = "$BackupRoot\$Backup"
         [void](Test-Backup $dir)
         $b = Read-Info $dir
+        foreach ($x in @(Get-Backups | Where-Object { $_.Broken })) { Write-Warning "다른 백업이 깨져 있음. 이번 복구에는 쓰지 않음: $($x.Dir)" }
         if ($b.esp -ne $EspId) { throw "다른 ESP $($b.esp) 의 백업임 (지금 $EspId)" }
     } else {
         $b = Get-RecoveryPoint
@@ -63,7 +64,8 @@ Use-Esp {
     'ESP 를 백업 상태로 되돌림'
     if ($BootOnce) {
         # 되돌린 결과를 다시 확인한 뒤에만 건다
-        if ((Get-EspState (Get-BootEntry)).State -ne 'linux') { throw '되돌린 쌍이 온전하지 않아 1회 부팅을 걸지 않음' }
+        $entry = Get-BootEntry
+        if ((Get-EspState $entry).State -ne 'linux' -or -not (Test-EspLoader $entry.Path)) { throw '되돌린 쌍이 온전하지 않아 1회 부팅을 걸지 않음' }
         Set-BootOnce
         "다음 1회 부팅: $path"
     }
