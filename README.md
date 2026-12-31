@@ -10,20 +10,20 @@ Windows의 1회 부팅 항목에서 내장 ESP의 GRUB을 시작한다. GRUB은 
 
 | 범위 | 확인한 내용 |
 | --- | --- |
-| 기존 실기 기록 | Debian `7.3.4+deb13-arm64`에서 USB 부팅, BQ25710·PS8743 DKMS 모듈, labwc, 한글 입력과 덮개 소등을 확인했다. 브라우저는 USB 쓰기를 줄이기 위해 RAM 프로필을 쓴다. 새 북마크 등 일부 데이터는 재부팅 시 사라질 수 있다. |
+| 기존 실기 기록 | Debian `7.3.4+deb13-arm64`에서 USB 부팅, BQ25710·PS8743 DKMS 모듈, BQ25710 워치독 175초 설정·되읽기(`0xe70e`) 및 `charge_limit` 전환(100→충전, 85→정지), `gbgo-powerlog` 충전기 미등록 시 빈칸 기록, labwc, 한글 입력과 덮개 소등을 확인했다. 브라우저는 USB 쓰기를 줄이기 위해 RAM 프로필을 쓴다. 새 북마크 등 일부 데이터는 재부팅 시 사라질 수 있다. |
 | 보관 이미지 | 원본과 gzip 해제본은 모두 5,743,050,752바이트이며 기록한 SHA-256과 일치했다. 과거의 26개 점검 통과 기록은 현재 공개본에서 재실행한 결과가 아니다. |
-| 시험 단계 | Linux `7.4-rc5` 기반 커스텀 커널의 initrd 없는 부팅, S2MM005 방향 전환, 충전 상한 동작, LTE 망 등록 및 화면·USB-C 관련 GPIO 충돌 여부는 추가 실기 검증이 필요하다. |
+| 시험 단계 | Linux `7.4-rc5` 기반 커스텀 커널의 initrd 없는 부팅, S2MM005 실기 바인딩·방향 전환, BQ25710 어댑터 연결·분리·히스테리시스·워치독 만료·I2C 오류 경로 및 재부팅 자동 적재, LTE 망 등록 및 화면·USB-C 관련 GPIO 충돌 여부는 추가 실기 검증이 필요하다. |
 
 ## 소스 구성
 
 - [dts](dts)에는 기본 보드와 USB-C PD 시험용 장치 트리가 있다. LTE 모뎀용 예약 메모리와 IPA 펌웨어 영역을 구분하고 기기별 무선 주소는 공개본에서 뺐다.
 - [drivers](drivers)에는 BQ25710 충전기, PS8743 USB-C 먹스와 시험용 S2MM005 PD 드라이버가 있다.
 - [kernel](kernel)은 커널 소스에 드라이버와 DTS를 통합하고 설정 조각을 병합한다. [livebuild](livebuild)는 Debian 루트 구성, GRUB과 이미지 조립, 데스크톱 실행에 쓰인 코드 중 공개 가능한 부분이다.
-- [scripts](scripts)는 소스와 루트 파일시스템 점검용이고, [tests](tests)는 USB 기록, ESP 갱신과 이미지 빌드의 회귀 시험이다. `python tests/mutants.py`는 알려진 결함을 되살려 시험이 잡아내는지 확인한다. `.example`은 동작을 검토하기 위한 자료이며 실행하면 데이터가 삭제될 수 있다.
+- [scripts](scripts)는 소스와 루트 파일시스템 점검용이고, [tests](tests)는 USB 기록, ESP 갱신, 이미지 빌드와 드라이버 오류 경로의 회귀 시험이다. `python tests/mutants.py`는 알려진 결함을 되살려 시험이 잡아내는지 확인한다. `.example`은 동작을 검토하기 위한 자료이며 실행하면 데이터가 삭제될 수 있다.
 
 ## 재현 범위와 준비물
 
-저장소 루트에서 다음 명령으로 소스 구문과 회귀 시험을 돌린다. 임시 폴더의 파일과 모의 명령만 쓰며 디스크 기록이나 부팅을 수행하지 않고 관리자 권한도 필요 없다. Linux 시험에는 Python 3, dosfstools, mtools, e2fsprogs, fdisk, device-tree-compiler, grub-common과 비특권 사용자 네임스페이스가 필요하다. Windows에서는 Git Bash로 실행하며 Linux 시험은 WSL Debian에서 돈다. 환경이 없는 시험은 `SKIP`으로 표시한다.
+저장소 루트에서 다음 명령으로 소스 구문과 회귀 시험을 돌린다. 임시 폴더의 파일과 모의 명령만 쓰며 디스크 기록이나 부팅을 수행하지 않고 관리자 권한도 필요 없다. Linux 시험에는 Python 3, dosfstools, mtools, e2fsprogs, fdisk, device-tree-compiler, grub-common, gcc와 비특권 사용자 네임스페이스가 필요하다. Windows에서는 Git Bash로 실행하며 Linux 시험은 WSL Debian에서 돈다. 환경이 없는 시험은 `SKIP`으로 표시한다.
 
 ```sh
 sh scripts/test.sh

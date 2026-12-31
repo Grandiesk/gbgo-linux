@@ -382,12 +382,43 @@ static const struct power_supply_desc bq_desc = {
 	.get_property	= bq_get_property,
 };
 
+/*
+ * Make sure the 175 s watchdog is on: it is our fail-safe if this driver
+ * stops running. Other drivers (e.g. mainline bq257xx) turn it off, and
+ * the setting survives reboots while the charger stays powered.
+ */
+static int bq_enable_watchdog(struct bq25710 *bq)
+{
+	struct device *dev = bq->dev;
+	u16 opt0;
+	int ret;
+
+	ret = bq_read(bq, BQ25710_CHARGE_OPTION0, &opt0);
+	if (ret)
+		return dev_err_probe(dev, ret, "cannot read watchdog setting\n");
+	if ((opt0 & CHGOPT0_WDTMR_MASK) == CHGOPT0_WDTMR_175S)
+		return 0;
+
+	dev_info(dev, "watchdog was 0x%x, setting 175 s\n",
+		 (unsigned int)((opt0 & CHGOPT0_WDTMR_MASK) >> 13));
+	ret = bq_write(bq, BQ25710_CHARGE_OPTION0,
+		       (opt0 & ~CHGOPT0_WDTMR_MASK) | CHGOPT0_WDTMR_175S);
+	if (ret)
+		return dev_err_probe(dev, ret, "cannot set watchdog to 175 s\n");
+	ret = bq_read(bq, BQ25710_CHARGE_OPTION0, &opt0);
+	if (ret)
+		return dev_err_probe(dev, ret, "cannot verify watchdog setting\n");
+	if ((opt0 & CHGOPT0_WDTMR_MASK) != CHGOPT0_WDTMR_175S)
+		return dev_err_probe(dev, -EIO, "watchdog not set to 175 s\n");
+	return 0;
+}
+
 static int bq_probe(struct i2c_client *client)
 {
 	struct device *dev = &client->dev;
 	struct power_supply_config cfg = {};
 	struct bq25710 *bq;
-	u16 mfr, devid, opt0;
+	u16 mfr, devid;
 	int ret;
 
 	if (!i2c_check_functionality(client->adapter, I2C_FUNC_SMBUS_WORD_DATA))
@@ -412,17 +443,15 @@ static int bq_probe(struct i2c_client *client)
 				     "not a BQ25710 (mfr 0x%04x dev 0x%04x), not touching it\n",
 				     mfr, devid);
 
-	/*
-	 * Make sure the 175 s watchdog is on: it is our fail-safe if this driver
-	 * stops running. Other drivers (e.g. mainline bq257xx) turn it off, and
-	 * the setting survives reboots while the charger stays powered.
-	 */
-	ret = bq_read(bq, BQ25710_CHARGE_OPTION0, &opt0);
-	if (!ret && (opt0 & CHGOPT0_WDTMR_MASK) != CHGOPT0_WDTMR_175S) {
-		ret = bq_write(bq, BQ25710_CHARGE_OPTION0,
-			       (opt0 & ~CHGOPT0_WDTMR_MASK) | CHGOPT0_WDTMR_175S);
-		dev_info(dev, "watchdog was 0x%x, set to 175 s (%d)\n",
-			 (unsigned int)((opt0 & CHGOPT0_WDTMR_MASK) >> 13), ret);
+	ret = bq_enable_watchdog(bq);
+	if (ret) {
+		/*
+		 * A charge current programmed earlier would keep running with
+		 * neither this driver nor the watchdog to end it.
+		 */
+		if (bq_stop(bq))
+			dev_err(dev, "cannot stop charging, unplug the adapter\n");
+		return ret;
 	}
 
 	cfg.drv_data = bq;

@@ -11,6 +11,7 @@ TREE = Path(__file__).resolve().parent.parent
 LB = 'livebuild/'
 SETUP, COMMON, RESTORE = (LB + f'{n}.ps1.example' for n in ('setup-onetime-boot', 'esp-common', 'restore-esp-backup'))
 GRUB, SYNC, HOLD = LB + 'files/grub-pair.cfg', LB + 'files/gbgo-sync-esp.example', LB + 'files/gbgo-kernel-hold'
+BQ, S2, PLOG = 'drivers/bq25710/bq25710_charger.c', 'drivers/s2mm005/s2mm005_pd.c', LB + 'files/gbgo-powerlog'
 
 # 이름, 파일, 원래 코드, 결함, 시험 묶음, 출력에 있어야 할 말(다른 이유로 실패한 것을 걸러낸다)
 MUTANTS = [
@@ -58,6 +59,18 @@ MUTANTS = [
     ('백업 정보의 해시 확인 생략', COMMON, '''"(?m)^$(Get-Sha "$dir\\info.txt")  \\./info\\.txt\\r?$"''', "'.'", 'setup-broken', '옛 백업의 info.txt 손상: 기본 복구'),
     ('검증에 실패한 백업을 지우기 근거로 인정', COMMON, 'catch { Write-Warning "쓸 수 없는 백업: $_"; continue }', '''catch { $sums = @{}; foreach ($l in Get-Content "$($b.Dir)\\SHA256SUMS") { $sums[$l.Substring(66)] = $l.Substring(0, 64) } }''', 'setup-broken', '깨진 백업(vmlinuz-*)은 지우기 근거가 아님'),
     ('되돌린 쌍 재확인 생략', RESTORE, "if ((Get-EspState $entry).State -ne 'linux' -or -not (Test-EspLoader $entry.Path)) {", 'if ($false) {', 'setup-broken', '손상되면 1회 부팅을 걸지 않음'),
+    # 드라이버와 전원 기록
+    ('워치독 쓰기 실패 무시', BQ, '	if (ret)\n		return dev_err_probe(dev, ret, "cannot set watchdog to 175 s\\n");\n', '', 'drivers', 'bq25710_test write'),
+    ('워치독 되읽기 대조 생략', BQ, 'return dev_err_probe(dev, -EIO, "watchdog not set to 175 s\\n");', 'return 0;', 'drivers', 'bq25710_test stuck'),
+    ('워치독 실패 뒤 충전을 멈추지 않음', BQ, 'if (bq_stop(bq))\n			dev_err', 'if (0)\n			dev_err', 'drivers', 'bq25710_test read'),
+    ('워치독·중단 모두 실패 시 경고 생략', BQ, 'if (bq_stop(bq))\n			dev_err(dev, "cannot stop charging, unplug the adapter\\n");', 'bq_stop(bq);', 'drivers', 'bq25710_test stop-fails'),
+    ('remove 에서 IRQ 해제 생략', S2, '		devm_free_irq(&client->dev, client->irq, chip);\n', '		;\n', 'drivers', 's2mm005_test irq'),
+    ('잠금을 잡은 채 IRQ 해제', S2, '		devm_free_irq(&client->dev, client->irq, chip);\n', '		{ mutex_lock(&chip->lock); devm_free_irq(&client->dev, client->irq, chip); mutex_unlock(&chip->lock); }\n', 'drivers', 's2mm005_test irq'),
+    ('remove 에서 작업 취소 생략', S2, '	cancel_delayed_work_sync(&chip->work);\n', '', 'drivers', 's2mm005_test poll'),
+    ('Type-C 해제 뒤 작업 취소', S2, '	cancel_delayed_work_sync(&chip->work);\n	mutex_lock(&chip->lock);\n	if (chip->partner) {\n		typec_unregister_partner(chip->partner);\n		chip->partner = NULL;\n	}\n	mutex_unlock(&chip->lock);\n\n	typec_unregister_port(chip->port);\n	typec_mux_put(chip->mux);\n	typec_switch_put(chip->sw);', '	mutex_lock(&chip->lock);\n	if (chip->partner) {\n		typec_unregister_partner(chip->partner);\n		chip->partner = NULL;\n	}\n	mutex_unlock(&chip->lock);\n\n	typec_unregister_port(chip->port);\n	typec_mux_put(chip->mux);\n	typec_switch_put(chip->sw);\n	cancel_delayed_work_sync(&chip->work);', 'drivers', 's2mm005_test poll'),
+    ('use_irq 변경 시 인터럽트 해제 건너뜀', S2, '	s2mm005_lpm_wake(chip);\n	s2mm005_write_u8(chip, S2MM005_REG_CMD, 0x01);\n', '	if (use_irq) {\n		s2mm005_lpm_wake(chip);\n		s2mm005_write_u8(chip, S2MM005_REG_CMD, 0x01);\n	}\n', 'drivers', 's2mm005_test irq-param-off'),
+    ('못 읽은 전력값을 0 으로 기록', PLOG, "''|*[!0-9]*) ;;", "''|*[!0-9]*) echo 0 ;;", 'drivers', 'test_unreadable_is_not_zero'),
+    ('못 읽은 값으로 산술 오류', PLOG, '''"$(d "$(g $C/current_now)" 1000)"''', '''"$(( $(g $C/current_now) / 1000 ))"''', 'drivers', 'test_missing_charger_keeps_row'),
     # Flush 는 호출 여부만 본다
     ('Flush 호출 삭제', COMMON, '$fs.Flush($true)', '', 'setup-guard', 'Flush 호출이 없음'),
     ('복사 뒤 Flush 생략', COMMON, '    Write-Flushed $to\n', '', 'setup-guard', 'Flush 누락'),

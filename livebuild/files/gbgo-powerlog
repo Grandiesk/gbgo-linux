@@ -4,18 +4,21 @@ L=/var/log/gbgo/power.csv
 mkdir -p /var/log/gbgo
 [ -f "$L" ] && [ "$(stat -c %s "$L")" -gt 2097152 ] && mv -f "$L" "$L.1"
 B=$(ls -d /sys/class/power_supply/sbs-* 2>/dev/null | head -1)
+: "${B:=/dev/null}"
 C=/sys/class/power_supply/bq25710-charger
 g() { cat "$1" 2>/dev/null || echo ""; }
+# 정수 $1 을 $2 로 나눈다. 못 읽은 값은 0 과 구분되게 빈칸으로 둔다.
+d() { case "${1#-}" in ''|*[!0-9]*) ;; *) echo $(( $1 / $2 )) ;; esac; }
 [ -f "$L" ] || echo "time,uptime_s,cap_pct,bat_status,bat_mA,bat_mV,bat_temp_C,ac_online,chg_status,chg_type,ichg_set_mA,vbus_mV,iin_mA,cpu_max_C,soc_max_C,load1,mem_avail_MB,modem,wlan" > "$L"
-tmax() { for z in /sys/class/thermal/thermal_zone*; do case "$(cat $z/type)" in $1) cat $z/temp;; esac; done | sort -n | tail -1; }
+tmax() { for z in /sys/class/thermal/thermal_zone*; do [ -r "$z/type" ] || continue; case "$(cat "$z/type" 2>/dev/null)" in $1) cat "$z/temp" 2>/dev/null;; esac; done | sort -n | tail -1; }
 ct=$(tmax 'cpu*'); st=$(tmax '*')
-modem=$(for r in /sys/class/remoteproc/*; do [ "$(cat $r/name)" = modem ] && cat $r/state; done)
+modem=$(for r in /sys/class/remoteproc/*; do [ -r "$r/name" ] && [ "$(cat "$r/name" 2>/dev/null)" = modem ] && cat "$r/state" 2>/dev/null; done)
 wl=$(cat /sys/class/net/wlan0/operstate 2>/dev/null)
 printf '%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s\n' \
   "$(date +%FT%T)" "$(cut -d. -f1 /proc/uptime)" \
-  "$(g $B/capacity)" "$(g $B/status)" "$(( $(g $B/current_now || echo 0) / 1000 ))" "$(( $(g $B/voltage_now || echo 0) / 1000 ))" \
-  "$(( $(g $B/temp || echo 0) / 10 ))" \
-  "$(g $C/online)" "$(g $C/status)" "$(g $C/charge_type)" "$(( $(g $C/constant_charge_current || echo 0) / 1000 ))" \
-  "$(( $(g $C/voltage_now || echo 0) / 1000 ))" "$(( $(g $C/current_now || echo 0) / 1000 ))" \
-  "$(( ${ct:-0} / 1000 ))" "$(( ${st:-0} / 1000 ))" "$(cut -d' ' -f1 /proc/loadavg)" \
-  "$(( $(awk '/MemAvailable/{print $2}' /proc/meminfo) / 1024 ))" "$modem" "$wl" >> "$L"
+  "$(g $B/capacity)" "$(g $B/status)" "$(d "$(g $B/current_now)" 1000)" "$(d "$(g $B/voltage_now)" 1000)" \
+  "$(d "$(g $B/temp)" 10)" \
+  "$(g $C/online)" "$(g $C/status)" "$(g $C/charge_type)" "$(d "$(g $C/constant_charge_current)" 1000)" \
+  "$(d "$(g $C/voltage_now)" 1000)" "$(d "$(g $C/current_now)" 1000)" \
+  "$(d "$ct" 1000)" "$(d "$st" 1000)" "$(cut -d' ' -f1 /proc/loadavg)" \
+  "$(d "$(awk '/MemAvailable/{print $2}' /proc/meminfo 2>/dev/null)" 1024)" "$modem" "$wl" >> "$L"

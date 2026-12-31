@@ -63,6 +63,7 @@ struct s2mm005 {
 	struct typec_mux *mux;
 	struct gpio_desc *vbus_gpio;
 	struct delayed_work work;
+	bool irq_requested;
 	struct mutex lock;
 
 	u8 fw_ver[4];
@@ -228,10 +229,8 @@ static irqreturn_t s2mm005_irq_thread(int irq, void *data)
 
 	mutex_lock(&chip->lock);
 	s2mm005_update_locked(chip);
-	if (use_irq) {
-		s2mm005_lpm_wake(chip);
-		s2mm005_write_u8(chip, S2MM005_REG_CMD, 0x01);
-	}
+	s2mm005_lpm_wake(chip);
+	s2mm005_write_u8(chip, S2MM005_REG_CMD, 0x01);
 	mutex_unlock(&chip->lock);
 	return IRQ_HANDLED;
 }
@@ -337,28 +336,26 @@ static int s2mm005_probe(struct i2c_client *client)
 		return dev_err_probe(dev, ret, "failed to register typec port\n");
 	}
 
-	bool irq_ok = false;
-
 	if (use_irq && client->irq > 0) {
 		ret = devm_request_threaded_irq(dev, client->irq, NULL,
 						s2mm005_irq_thread,
 						IRQF_TRIGGER_LOW | IRQF_ONESHOT,
 						dev_name(dev), chip);
 		if (!ret)
-			irq_ok = true;
+			chip->irq_requested = true;
 		else
 			dev_warn(dev, "IRQ request failed (%d), using polling\n", ret);
 	}
 
 	dev_info(dev, "Samsung S2MM005 FW %02x.%02x.%02x.%02x ready (irq=%d, poll=%u ms, ro=%d)\n",
 		 chip->fw_ver[0], chip->fw_ver[1], chip->fw_ver[2], chip->fw_ver[3],
-		 irq_ok, clamp(poll_ms, 1000U, 30000U), !use_irq && !control_vbus);
+		 chip->irq_requested, clamp(poll_ms, 1000U, 30000U), !chip->irq_requested && !control_vbus);
 
 	mutex_lock(&chip->lock);
 	s2mm005_update_locked(chip);
 	mutex_unlock(&chip->lock);
 
-	if (!irq_ok)
+	if (!chip->irq_requested)
 		schedule_delayed_work(&chip->work,
 				      msecs_to_jiffies(clamp(poll_ms, 1000U, 30000U)));
 	return 0;
@@ -368,6 +365,9 @@ static void s2mm005_remove(struct i2c_client *client)
 {
 	struct s2mm005 *chip = i2c_get_clientdata(client);
 
+	/* The IRQ thread takes chip->lock and uses the Type-C objects below. */
+	if (chip->irq_requested)
+		devm_free_irq(&client->dev, client->irq, chip);
 	cancel_delayed_work_sync(&chip->work);
 	mutex_lock(&chip->lock);
 	if (chip->partner) {
