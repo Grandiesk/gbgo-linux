@@ -2,6 +2,13 @@
 
 die() { echo "!! $*" >&2; exit 1; }
 
+# 덮개 정책은 데스크톱 설치 여부와 무관하다.
+install_lid_policy() {
+  lid_conf=$1/etc/systemd/logind.conf.d/gbgo-lid.conf
+  [ "$(realpath -m "$lid_conf")" = "$lid_conf" ] || die "덮개 설정 경로에 링크가 있음"
+  install -DT -m 644 /opt/gbgo-remote/livebuild/files/gbgo-lid.conf "$lid_conf"
+}
+
 # 새 루트(10)와 기존 루트(28)가 같은 선택 패키지와 로그인 설정을 쓴다.
 XFCE_PACKAGES="lightdm lightdm-gtk-greeter xfce4 xfce4-terminal xserver-xorg xserver-xorg-input-libinput xauth mate-polkit im-config fcitx5-frontend-gtk3 fcitx5-frontend-qt5 fcitx5-frontend-qt6 pulseaudio mesa-utils chromium fcitx5 fcitx5-hangul fonts-noto-cjk triggerhappy"
 XFCE_CONF=etc/lightdm/lightdm.conf.d/90-gbgo-xfce.conf

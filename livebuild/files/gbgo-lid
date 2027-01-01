@@ -1,5 +1,5 @@
 #!/bin/sh
-# 덮개(SW_LID) 닫힘/열림 및 유휴 절전: 패널·백라이트 즉시 차단(-603mA -> -264mA, -56% 전력 절감, 0.05초 복귀)
+# 화면·백라이트 제어용. 덮개 이벤트와 시스템 절전은 logind가 처리한다.
 set -eu
 
 BL=/sys/class/backlight/backlight

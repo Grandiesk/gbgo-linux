@@ -11,6 +11,9 @@ XFCE = set('lightdm lightdm-gtk-greeter xfce4 xfce4-terminal xserver-xorg xserve
            'xauth mate-polkit im-config fcitx5-frontend-gtk3 fcitx5-frontend-qt5 fcitx5-frontend-qt6 '
            'pulseaudio mesa-utils chromium fcitx5 fcitx5-hangul fonts-noto-cjk triggerhappy'.split())
 SEAT = 'etc/lightdm/lightdm.conf.d/90-gbgo-xfce.conf'
+LID = 'etc/systemd/logind.conf.d/gbgo-lid.conf'
+LID_POLICY = ('[Login]\nHandleLidSwitch=suspend\nHandleLidSwitchExternalPower=suspend\n'
+              'HandleLidSwitchDocked=ignore\n')
 
 
 def cui_target(root):
@@ -157,6 +160,8 @@ exit {rc}
             packages = next(a for a in args if a.startswith('--include=')).split('=', 1)[1].split(',')
             self.assertEqual(XFCE.intersection(packages), XFCE if mode == '1' else set())
             self.assertEqual((R / SEAT).exists(), mode == '1')
+            self.assertTrue((R / LID).is_file())
+            self.assertEqual((R / LID).read_text(), LID_POLICY)
         self.assertEqual((R / 'etc/systemd/system/default.target').readlink().name, 'multi-user.target')
         self.assertFails(run(LB / '10-rootfs.sh', env={'GBGO_XFCE': 'yes'}))
         self.assertTrue((R / SEAT).is_file())
@@ -722,7 +727,10 @@ esac
 
     def test_install(self):
         self.assertOk(run(self.verify))
+        (R / LID).parent.mkdir(parents=True)
+        (R / LID).write_text(LID_POLICY.replace('suspend', 'ignore'))
         self.assertOk(run(self.install))
+        self.assertEqual((R / LID).read_text(), LID_POLICY)
         cmd = next(l.split() for l in (MOCK / 'xfce-apt.log').read_text().splitlines() if ' install ' in l)
         self.assertIn('--no-install-recommends', cmd)
         self.assertIn('--no-remove', cmd)
@@ -811,9 +819,12 @@ esac
     def test_linked_config_dir(self):
         outside = B / 'outside'
         outside.mkdir()
-        (R / 'etc/lightdm').symlink_to(outside)
-        self.assertFails(run(self.install))
-        self.assertEqual(list(outside.iterdir()), [])
+        for name in ('etc/lightdm', 'etc/systemd/logind.conf.d'):
+            with self.subTest(name=name):
+                (R / name).symlink_to(outside)
+                self.assertFails(run(self.install))
+                self.assertEqual(list(outside.iterdir()), [])
+                (R / name).unlink()
 
     def test_apt_failure(self):
         (R / 'etc/resolv.conf').write_text('keep')
@@ -842,6 +853,42 @@ esac
 
 
 class Verify(Base):
+    def test_lid_policy(self):
+        make_rootfs()
+        verify = keep_checks('덮개')
+        conf = R / LID
+        conf.parent.mkdir(parents=True)
+        self.assertFails(run(verify))
+        for bad in (LID_POLICY.replace('suspend', 'ignore'),
+                    LID_POLICY.replace('ExternalPower=suspend', 'ExternalPower=ignore'),
+                    LID_POLICY.replace('Docked=ignore', 'Docked=suspend'),
+                    LID_POLICY + 'HandleLidSwitch=ignore\n'):
+            with self.subTest(bad=bad):
+                conf.write_text(bad)
+                self.assertFails(run(verify))
+        conf.write_text(LID_POLICY)
+        self.assertOk(run(verify))
+        # 주석뿐인 기본 파일과 덮개와 무관한 설정은 괜찮다.
+        main = R / 'etc/systemd/logind.conf'
+        main.write_text('[Login]\n#HandleLidSwitch=ignore\nIdleAction=ignore\n')
+        keys = R / 'etc/triggerhappy/triggers.d/gbgo-keys.conf'
+        keys.parent.mkdir(parents=True)
+        keys.write_text('# SW_LID 1 x\nKEY_MUTE\t1\t/usr/local/sbin/gbgo-volume mute\n')
+        self.assertOk(run(verify))
+        # 뒤에 읽는 조각이 정책을 덮거나 다른 프로그램이 같은 이벤트를 처리하면 안 된다.
+        for path, text in ((conf.parent / 'zz-local.conf', '[Login]\nHandleLidSwitch=ignore\n'),
+                           (R / 'usr/lib/systemd/logind.conf.d/zz.conf', '[Login]\n HandleLidSwitchExternalPower = ignore\n'),
+                           (keys.parent / 'lid.conf', 'SW_LID\t1\t/usr/local/sbin/gbgo-lid close\n')):
+            with self.subTest(path=path.name):
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(text)
+                self.assertFails(run(verify))
+                path.unlink()
+        self.assertOk(run(verify))
+        conf.unlink()
+        conf.symlink_to(LB / 'files/gbgo-lid.conf')
+        self.assertFails(run(verify))
+
     def test_ssh_host_keys(self):
         make_rootfs()
         ssh = R / 'etc/ssh'

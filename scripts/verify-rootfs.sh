@@ -73,7 +73,7 @@ chk "zram 압축 스왑 설정"       "[ -f $R/etc/systemd/zram-generator.conf ]
 chk "Wayland/X11 키보드 규칙"   "[ -f $R/etc/udev/rules.d/61-gbgo-keyboard.rules ] && [ -f $R/etc/X11/xorg.conf.d/52-keyboard.conf ]"
 chk "CRD 전용 설정" "cmp /opt/gbgo-remote/livebuild/files/gbgo-crd-labwc.xml $R/usr/local/share/gbgo/labwc-crd.xml && [ -x $R/usr/bin/python3 ]"
 chk "preload 대기 한 벌" "( F=/opt/gbgo-remote/livebuild/files L=$R/usr/local; [ -x $R/usr/bin/flock ] && [ -x \$L/sbin/gbgo-preload ] && cmp \$F/gbgo-preload \$L/sbin/gbgo-preload && cmp \$F/gbgo-preload-wait \$L/bin/gbgo-preload-wait && cmp \$F/gbgo-crd \$L/bin/crd && cmp \$F/gbgo-desktop \$L/bin/desktop && enabled $R gbgo-preload )"
-chk "CRD·데스크톱·한글·절전"   "[ -x $R/usr/local/bin/crd ] && [ -x $R/usr/local/bin/desktop ] && [ -x $R/usr/local/bin/gbgo-browser ] && [ -x $R/usr/local/sbin/gbgo-lid ] && [ -f $R/etc/xdg/waybar/config.jsonc ] && [ -f $R/usr/local/share/gbgo/wallpaper.png ] && [ -x $R/usr/bin/fcitx5 ]"
+chk "CRD·데스크톱·한글·화면"   "[ -x $R/usr/local/bin/crd ] && [ -x $R/usr/local/bin/desktop ] && [ -x $R/usr/local/bin/gbgo-browser ] && [ -x $R/usr/local/sbin/gbgo-lid ] && [ -f $R/etc/xdg/waybar/config.jsonc ] && [ -f $R/usr/local/share/gbgo/wallpaper.png ] && [ -x $R/usr/bin/fcitx5 ]"
 chk "halt -> poweroff"         "[ \"\$(readlink $R/etc/systemd/system/halt.target)\" = /lib/systemd/system/poweroff.target ]"
 chk "triggerhappy root·키설정" "grep -q 'user root' $R/etc/systemd/system/triggerhappy.service.d/gbgo.conf && grep -q KEY_VOLUMEDOWN $R/etc/triggerhappy/triggers.d/gbgo-keys.conf"
 chk "gbgo-hidkeys 활성"        "[ -L $R/etc/systemd/system/multi-user.target.wants/gbgo-hidkeys.service ]"
@@ -87,7 +87,15 @@ chk "LTE 서비스 활성"          "enabled $R qrtr-ns tqftpserv rmtfs ModemMan
 chk "LTE 상태 도구"            "[ -x $R/usr/local/bin/gbgo-lte-status ] && cmp /opt/gbgo-remote/livebuild/files/gbgo-lte-status $R/usr/local/bin/gbgo-lte-status"
 chk "timesyncd 활성"           "ls $R/etc/systemd/system/*/systemd-timesyncd.service"
 chk "ping capability"          "getcap $R/usr/bin/ping | grep -q cap_net_raw"
-chk "덮개 무시"                "grep -q HandleLidSwitch=ignore $R/etc/systemd/logind.conf.d/gbgo-lid.conf"
+lid_conf=$R/etc/systemd/logind.conf.d/gbgo-lid.conf
+chk "덮개 절전(logind)"        "[ -f $lid_conf ] && [ ! -L $lid_conf ] && cmp /opt/gbgo-remote/livebuild/files/gbgo-lid.conf $lid_conf"
+# 같은 항목을 정하는 다른 logind 설정과, 덮개 이벤트를 따로 처리하는 triggerhappy 규칙이 없어야 logind 만 처리한다.
+lid_alone() {
+  [ -z "$(grep -RlsE '^[[:space:]]*HandleLidSwitch' "$R/etc/systemd/logind.conf" "$R/etc/systemd/logind.conf.d" \
+    "$R/usr/lib/systemd/logind.conf" "$R/usr/lib/systemd/logind.conf.d" "$R/usr/local/lib/systemd/logind.conf.d" | grep -vxF "$lid_conf")" ] &&
+    ! grep -RqsE '^[[:space:]]*SW_LID' "$R/etc/triggerhappy/triggers.d"
+}
+chk "덮개 처리 logind 단독"    "lid_alone"
 chk "pd-mapper mask"           "[ \"\$(readlink $R/etc/systemd/system/pd-mapper.service)\" = /dev/null ]"
 chk "rmtfs 드롭인"             "grep -q StartLimitIntervalSec=0 $R/etc/systemd/system/rmtfs.service.d/gbgo.conf"
 chk "ESP 기본=0(LTE)"          "grep -q '^set default=0' $cfg && ! grep -q 'rootdelay=' $cfg"
