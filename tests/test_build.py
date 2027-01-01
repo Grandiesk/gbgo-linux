@@ -74,6 +74,33 @@ exit {rc}
         self.assertOk(run(LB / '10-rootfs.sh'))
         self.assertTrue((R / 'etc/resolv.conf').is_symlink())
 
+    def test_build_host_name_is_not_shipped(self):
+        self.mmdebstrap(0)
+        hostname = Path('/tmp/newroot/etc/hostname')
+        hostname.write_text('builder.invalid\n')
+        # openssh-server 설치가 만드는 호스트 키. 공개키 주석에 빌드 PC 이름이 들어간다.
+        ssh = hostname.parent / 'ssh'
+        ssh.mkdir()
+        (ssh / 'sshd_config').write_text('keep')
+        for kind in ('rsa', 'ecdsa', 'ed25519'):
+            (ssh / f'ssh_host_{kind}_key').write_text('private')
+            (ssh / f'ssh_host_{kind}_key.pub').write_text('key root@builder.invalid\n')
+        self.assertOk(run(LB / '10-rootfs.sh'))
+        self.assertEqual((R / 'etc/hostname').read_bytes(), b'gbgo-live\n')
+        self.assertEqual([f.name for f in (R / 'etc/ssh').iterdir()], ['sshd_config'])
+        # 키가 없는 기기에서 새로 만들도록 첫 부팅 조건을 푼다.
+        conf = (R / 'etc/systemd/system/sshd-keygen.service.d/gbgo.conf').read_text()
+        self.assertEqual(conf.splitlines(), ['[Unit]', 'ConditionFirstBoot=', 'ConditionPathIsReadWrite=/etc/ssh'])
+
+        # 새 루트의 링크를 따라 외부 파일에 쓰지 않는다.
+        target = B / 'hostname-target'
+        target.write_text('keep')
+        hostname.unlink()
+        hostname.symlink_to(target)
+        self.assertOk(run(LB / '10-rootfs.sh'))
+        self.assertEqual(target.read_text(), 'keep')
+        self.assertEqual((R / 'etc/hostname').read_bytes(), b'gbgo-live\n')
+
     def test_partial_kernel_list(self):
         make_rootfs()
         self.mmdebstrap(0)
@@ -302,6 +329,7 @@ class Image(Base):
         Path('/tmp/root.part').unlink()
         self.assertIn('demo\t1.2-3', (OUT / 'gbgo-live.packages.tsv').read_text())
         self.assertIn(f'image_sha256={want}', (OUT / 'gbgo-live.build.txt').read_text())
+        self.assertIn('hostname: gbgo-live\r\n', (B / 'esp/README.txt').read_bytes().decode())
 
     def test_fs_check_failure(self):
         for tool in ('e2fsck', 'fsck.vfat'):

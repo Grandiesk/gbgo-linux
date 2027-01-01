@@ -31,6 +31,16 @@ mmdebstrap "$@" --include="$BASE,$KERNEL,$FW,$NET,$WWAN,$HW" trixie "$NEW" "$MIR
 tail -25 "$LOG"
 [ "$rc" = 0 ] || die "mmdebstrap 실패 (종료 코드 $rc, 로그 $LOG). 기존 rootfs 는 그대로 둠"
 
+# 빌드 PC 이름을 남기지 않고, 새 루트의 링크도 따라 쓰지 않는다.
+rm -f "$NEW/etc/hostname"
+printf '%s\n' gbgo-live > "$NEW/etc/hostname"
+# 설치 중에 생긴 SSH 호스트 키에는 빌드 PC 이름이 있고, 남기면 이 이미지를 쓰는 기기가 모두 같은 개인키를 갖는다.
+rm -f "$NEW"/etc/ssh/ssh_host_*
+# mmdebstrap 이 비워 둔 machine-id 로는 첫 부팅으로 인정되지 않는다. 조건을 풀어 없는 키만 기기에서 만든다.
+mkdir -p "$NEW/etc/systemd/system/sshd-keygen.service.d"
+printf '%s\n' '[Unit]' 'ConditionFirstBoot=' 'ConditionPathIsReadWrite=/etc/ssh' \
+  > "$NEW/etc/systemd/system/sshd-keygen.service.d/gbgo.conf"
+
 KV=$(latest_kernel "$NEW")
 [ -s "$NEW/boot/initrd.img-$KV" ] || die "initrd 가 만들어지지 않음: $KV"
 # mmdebstrap 이 복사해 둔 빌드 PC 의 DNS 설정은 이미지에 넣지 않는다.

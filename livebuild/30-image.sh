@@ -104,7 +104,7 @@ menuentry "UEFI Firmware Setup" {
 EOF
 printf '%s\r\n' 'Galaxy Book Go LTE Linux USB' \
   '- console commands: crd (Chrome Remote Desktop) | desktop (Wayland Desktop)' \
-  '- hostname: example.invalid' > "$E/README.txt"
+  '- hostname: gbgo-live' > "$E/README.txt"
 
 # --- 파티션 이미지 ---
 ESP_MB=512

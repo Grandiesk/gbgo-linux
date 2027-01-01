@@ -19,7 +19,7 @@
 GBGO_SNAPSHOT=20261213T000000Z sh livebuild/10-rootfs.sh.example
 ```
 
-주소와 옵션이 전달되는 것까지만 시험했다. `10-rootfs.sh.example`은 `mmdebstrap`이 복사한 빌드 PC의 `/etc/resolv.conf`를 제거하고(`hostname` 정리는 미수정), `27`/`30`단계는 대상 루트의 `resolv.conf`를 임시 보관했다가 종료 시(이전 강제 종료 잔여분 포함) 복원한다. 실제 저장소에서 내려받아 arm64 chroot로 루트를 만드는 전체 시험은 하지 않았다.
+주소와 옵션이 전달되는 것까지만 시험했다. `10-rootfs.sh.example`은 `mmdebstrap`이 복사한 빌드 PC의 `/etc/hostname`을 `gbgo-live`로 바꾸고 `/etc/resolv.conf` 일반 파일을 제거한다. 설치 중에 만들어진 SSH 호스트 키도 지우고, 기기에서 부팅할 때 없는 키를 새로 만들도록 `sshd-keygen.service`를 설정한다(10단계부터 새로 만든 루트에만 적용되며 기존 루트를 재사용하는 `rebuild-all`이나 기존 2026-12-12 산출물에는 적용되지 않고, 실기 첫 부팅 키 생성·유지는 미확인). `27`/`30`단계는 대상 루트의 `resolv.conf`를 임시 보관했다가 종료 시(이전 강제 종료 잔여분 포함) 복원한다. 실제 저장소에서 내려받아 arm64 chroot로 루트를 만드는 전체 시험은 하지 않았다.
 
 ## 실기 루트 스냅샷
 
