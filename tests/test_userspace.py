@@ -511,7 +511,8 @@ printf '%s|%s|%s|%s|%s\\n' "${{XMODIFIERS:-}}" "${{GTK_IM_MODULE:-}}" "${{QT_IM_
         alt_sm.symlink_to('/usr/bin/xfce4-session')
         vol = MOCK / 'gbgo-volume'
         write_exe(vol, 'exit 0\n')
-        self.mock('systemctl', 'exit "${TEST_TH_RC:-1}"')
+        self.mock('systemctl', '''[ "$#" = 3 ] && [ "$*" = "is-active --quiet triggerhappy.service" ] || exit 64
+exit "${TEST_TH_RC:-1}"''')
         hook = MOCK / '66gbgo-xfce-panel'
         hook.write_text(hook_src.read_text()
                         .replace('/usr/bin/xfce4-panel', str(panel_bin))
@@ -551,6 +552,16 @@ printf '%s\\n' "$base"
         eks = pa_th.find('./property[@name="enable-keyboard-shortcuts"]')
         self.assertIsNotNone(eks)
         self.assertEqual(eks.attrib, {'name': 'enable-keyboard-shortcuts', 'type': 'bool', 'value': 'false'})
+        original = ET.fromstring(expected)
+        original.find('./property[@name="plugins"]/property[@name="plugin-19"]').append(
+            ET.Element('property', eks.attrib))
+        self.assertEqual(ET.canonicalize(ET.tostring(original), strip_text=True),
+                         ET.canonicalize(dst_th.read_text(), strip_text=True))
+        # 다음 로그인 때 서비스 조회가 실패해도 저장한 false는 유지한다.
+        preset = dst_th.read_bytes()
+        self.assertEqual(run(runner, env={'HOME': str(home_th), 'XDG_CONFIG_HOME': '',
+                                          'STARTUP': 'startxfce4', 'TEST_TH_RC': '1'}).returncode, 0)
+        self.assertEqual(dst_th.read_bytes(), preset)
         # B35 P1 경합 재현: 플러그인이 시작할 때 값이 없으면 true를 쓰고, 그 뒤 gbgo-xfce-keys가 실행된다.
         xfconf_props = {}
         for elem in root_th.findall('./property[@name="plugins"]/property'):
@@ -606,6 +617,12 @@ echo "xfconf-query $*" >> "$log"''')
         h_badsrc = MOCK / 'home-xfce-badsrc'
         h_badsrc.mkdir()
         self.assertEqual(run(runner_bad_src, env={'HOME': str(h_badsrc), 'XDG_CONFIG_HOME': '', 'STARTUP': 'startxfce4', 'TEST_TH_RC': '0'}).returncode, 0)
+        self.assertFalse((h_badsrc / '.config/xfce4').exists())
+        # 같은 치환 대상이 두 개면 어느 쪽에도 쓰지 않고 다음 로그인에서 재시도한다.
+        line = '    <property name="plugin-19" type="string" value="pulseaudio"/>'
+        bad_src.write_text(expected.replace(line, line + '\n' + line))
+        self.assertEqual(run(runner_bad_src, env={'HOME': str(h_badsrc), 'XDG_CONFIG_HOME': '',
+                                                  'STARTUP': 'startxfce4', 'TEST_TH_RC': '0'}).returncode, 0)
         self.assertFalse((h_badsrc / '.config/xfce4').exists())
         # 3) 기존 xfce4-panel.xml 보존
         dst.write_text('<!-- user panel -->\n')
