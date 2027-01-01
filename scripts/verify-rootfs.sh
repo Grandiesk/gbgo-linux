@@ -19,13 +19,14 @@ xfce_packages() {
   [ -n "$states" ]
 }
 xfce_files() {
-  for tool in sbin/lightdm lib/xorg/Xorg bin/startxfce4 bin/xfce4-session bin/xfce4-terminal \
+  for tool in sbin/lightdm lib/xorg/Xorg bin/startxfce4 bin/xfce4-session bin/xfce4-terminal bin/xfce4-panel \
               bin/im-config bin/fcitx5 bin/pulseaudio bin/pactl bin/glxinfo bin/xfconf-query; do
     [ -x "$R/usr/$tool" ] || return 1
   done
   [ -s "$R/usr/share/xsessions/xfce.desktop" ] &&
     [ -s "$R/usr/share/xgreeters/lightdm-gtk-greeter.desktop" ] &&
     [ -s "$R/usr/share/xfce4/panel/plugins/pulseaudio.desktop" ] &&
+    [ -s "$R/usr/lib/aarch64-linux-gnu/xfce4/panel/plugins/libpulseaudio-plugin.so" ] &&
     [ -s "$R/etc/X11/Xsession.d/70im-config_launch" ] &&
     [ -s "$R/etc/pulse/default.pa" ]
 }
@@ -39,7 +40,7 @@ check_xfce_keys() {
   done
 }
 check_xfce_panel_file() {
-  [ -f "$3" ] && [ ! -L "$3" ] && [ "$(stat -c '%u:%g:%a' "$3")" = "0:0:$1" ] &&
+  [ -f "$3" ] && [ "$(realpath -e "$3")" = "$3" ] && [ "$(stat -c '%u:%g:%a' "$3")" = "0:0:$1" ] &&
     cmp -- "$2" "$3"
 }
 # 30단계와 40단계 사이에 환경변수가 사라져도 부분 설치를 검사한다.

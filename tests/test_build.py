@@ -818,10 +818,11 @@ esac
                            'Version: 1\nMaintainer: test\nDescription: test\n\n' for name in sorted(XFCE))
         status.write_text(packages)
         files = ('usr/sbin/lightdm usr/lib/xorg/Xorg usr/bin/startxfce4 usr/bin/xfce4-session '
-                 'usr/bin/xfce4-terminal usr/bin/im-config usr/bin/fcitx5 usr/bin/pulseaudio '
+                 'usr/bin/xfce4-terminal usr/bin/xfce4-panel usr/bin/im-config usr/bin/fcitx5 usr/bin/pulseaudio '
                  'usr/bin/pactl usr/bin/glxinfo usr/bin/xfconf-query usr/share/xsessions/xfce.desktop '
                  'usr/share/xgreeters/lightdm-gtk-greeter.desktop '
                  'usr/share/xfce4/panel/plugins/pulseaudio.desktop '
+                 'usr/lib/aarch64-linux-gnu/xfce4/panel/plugins/libpulseaudio-plugin.so '
                  'etc/X11/Xsession.d/70im-config_launch '
                  'etc/pulse/default.pa').split()
         for name in files:
@@ -831,6 +832,7 @@ esac
             path.chmod(0o755)
         self.assertOk(run(self.verify))
         for name in (SEAT, *XFCE_KEYS, *XFCE_PANEL, 'usr/share/xsessions/xfce.desktop',
+                     'usr/bin/xfce4-panel', 'usr/lib/aarch64-linux-gnu/xfce4/panel/plugins/libpulseaudio-plugin.so',
                      'usr/share/xfce4/panel/plugins/pulseaudio.desktop', 'usr/bin/fcitx5', 'etc/pulse/default.pa'):
             with self.subTest(name=name):
                 path = R / name
@@ -1136,15 +1138,29 @@ class Verify(Base):
         cfg = root.find('./property[@name="configver"]')
         self.assertEqual(cfg.attrib, {'name': 'configver', 'type': 'int', 'value': '2'})
         ids = [e.attrib['value'] for e in root.findall('./property[@name="panels"]/property[@name="panel-1"]/property[@name="plugin-ids"]/value')]
-        self.assertIn('19', ids)
-        self.assertLess(ids.index('6'), ids.index('19'))
-        self.assertLess(ids.index('19'), ids.index('8'))
+        self.assertEqual(ids, '1 2 3 4 5 6 19 7 8 9 10'.split())
+        dock = root.findall('./property[@name="panels"]/property[@name="panel-2"]/property[@name="plugin-ids"]/value')
+        self.assertEqual([e.attrib['value'] for e in dock], '11 12 13 14 15 16 17 18'.split())
+        plugins = root.findall('./property[@name="plugins"]/property')
+        self.assertCountEqual([p.attrib['name'] for p in plugins], [f'plugin-{i}' for i in range(1, 20)])
+        plugins.sort(key=lambda p: int(p.attrib['name'].split('-')[1]))
+        self.assertEqual([p.attrib['value'] for p in plugins],
+                         ('applicationsmenu tasklist separator pager separator systray separator clock separator actions '
+                          'showdesktop separator launcher launcher launcher launcher separator directorymenu pulseaudio').split())
+        self.assertEqual([p.find('./property[@name="items"]/value').attrib['value'] for p in plugins[12:16]],
+                         [f'xfce4-{name}.desktop' for name in ('terminal-emulator', 'file-manager', 'web-browser', 'appfinder')])
         pa = root.find('./property[@name="plugins"]/property[@name="plugin-19"]')
         self.assertIsNotNone(pa)
         self.assertEqual(pa.attrib, {'name': 'plugin-19', 'type': 'string', 'value': 'pulseaudio'})
         # 키 단축키 속성은 비워 두어 gbgo-xfce-keys 가 미설정 항목만 끄도록 한다.
         self.assertIsNone(pa.find('./property[@name="enable-keyboard-shortcuts"]'))
         outside = MOCK / 'outside-xfce-panel'
+        parent = (R / XFCE_PANEL_XML).parent
+        moved = parent.rename(parent.with_name('moved-panel'))
+        parent.symlink_to(moved)
+        self.assertFails(run(verify))
+        parent.unlink()
+        moved.rename(parent)
         for dst in files:
             target = R / dst
             target.unlink()

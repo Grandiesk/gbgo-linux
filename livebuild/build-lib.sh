@@ -136,7 +136,7 @@ install_xfce_keys() {
   install -DT -o 0 -g 0 -m 644 /opt/gbgo-remote/livebuild/files/gbgo-xfce-keys.desktop "$1/$XFCE_AUTOSTART"
 }
 
-# 새 사용자의 첫 Xfce 로그인 기본 패널에 PulseAudio 음량 표시 플러그인을 넣는다(기존 ~/.config/xfce4 보존).
+# Xfce 로그인 시 패널 설정 파일이 없으면 PulseAudio 음량 표시 플러그인이 든 기본 패널을 넣는다(기존 xfce4-panel.xml 및 다른 설정 보존).
 xfce_panel_files() (
   while read -r mode src dst; do
     "$1" "$mode" "/opt/gbgo-remote/livebuild/files/xfce4/$src" "$2/$dst" || return 1

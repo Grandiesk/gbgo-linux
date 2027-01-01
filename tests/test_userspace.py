@@ -563,12 +563,30 @@ echo "xfconf-query $*" >> "$log"''')
         dst.write_text('<!-- user panel -->\n')
         self.assertEqual(run(runner, env={'HOME': str(home), 'XDG_CONFIG_HOME': '', 'STARTUP': 'startxfce4'}).returncode, 0)
         self.assertEqual(dst.read_text(), '<!-- user panel -->\n')
-        # 4) xfce4-panel.xml 없이 ~/.config/xfce4 만 이미 있어도 절대 건드리지 않는다.
+        # 4) ~/.config/xfce4 폴더(및 다른 앱·xfconf 파일)가 이미 있어도 xfce4-panel.xml 이 없으면 템플릿을 배치하고 기존 파일은 보존한다.
         home_exist = MOCK / 'home-xfce-existing'
-        (home_exist / '.config/xfce4/terminal').mkdir(parents=True)
-        (home_exist / '.config/xfce4/terminal/terminalrc').write_text('[Configuration]\n')
+        term_rc = home_exist / '.config/xfce4/terminal/terminalrc'
+        term_rc.parent.mkdir(parents=True)
+        term_rc.write_text('[Configuration]\nFontName=Monospace 10\n')
+        other_xml = home_exist / '.config/xfce4/xfconf/xfce-perchannel-xml/xfce4-terminal.xml'
+        other_xml.parent.mkdir(parents=True)
+        other_xml.write_text('<channel name="xfce4-terminal" version="1.0"/>\n')
         self.assertEqual(run(runner, env={'HOME': str(home_exist), 'XDG_CONFIG_HOME': '', 'STARTUP': 'startxfce4'}).returncode, 0)
-        self.assertFalse((home_exist / '.config/xfce4/xfconf').exists())
+        exist_dst = home_exist / '.config/xfce4/xfconf/xfce-perchannel-xml/xfce4-panel.xml'
+        self.assertTrue(exist_dst.is_file())
+        self.assertEqual(exist_dst.read_text(), expected)
+        self.assertEqual((exist_dst.stat().st_mode & 0o777, exist_dst.stat().st_nlink), (0o600, 1))
+        self.assertEqual(term_rc.read_text(), '[Configuration]\nFontName=Monospace 10\n')
+        self.assertEqual(other_xml.read_text(), '<channel name="xfce4-terminal" version="1.0"/>\n')
+        # 기존 ~/.config/xfce4 에 xfconf 하위 폴더 자체가 없던 경우도 필요한 중간 디렉터리만 만들고 기존 파일은 유지한다.
+        home_term_only = MOCK / 'home-xfce-term-only'
+        term_only_rc = home_term_only / '.config/xfce4/terminal/terminalrc'
+        term_only_rc.parent.mkdir(parents=True)
+        term_only_rc.write_text('[Configuration]\n')
+        self.assertEqual(run(runner, env={'HOME': str(home_term_only), 'XDG_CONFIG_HOME': '', 'STARTUP': 'startxfce4'}).returncode, 0)
+        term_dst = home_term_only / '.config/xfce4/xfconf/xfce-perchannel-xml/xfce4-panel.xml'
+        self.assertEqual(term_dst.read_text(), expected)
+        self.assertEqual(term_only_rc.read_text(), '[Configuration]\n')
         # 5) Xfce 외 세션이나 빈 STARTUP에서는 만들지 않고, xfce4-session / x-session-manager 대안에서는 만든다.
         for label, startup, want in (('other', 'openbox-session', False), ('empty', '', False),
                                      ('fullpath', '/usr/bin/xfce4-session', True),
@@ -578,7 +596,7 @@ echo "xfconf-query $*" >> "$log"''')
                 h.mkdir()
                 self.assertEqual(run(runner, env={'HOME': str(h), 'XDG_CONFIG_HOME': '', 'STARTUP': startup}).returncode, 0)
                 self.assertEqual((h / '.config/xfce4/xfconf/xfce-perchannel-xml/xfce4-panel.xml').exists(), want)
-        # 6) 절대 XDG_CONFIG_HOME 존중, 상대 XDG_CONFIG_HOME 무시, 심볼릭 링크·root·상대 HOME 거부
+        # 6) 절대 XDG_CONFIG_HOME 존중, 상대 XDG_CONFIG_HOME 무시, 심볼릭 링크(상위·중간·대상)·root·상대 HOME·파일 충돌 거부
         home_xdg = MOCK / 'home-xfce-xdg'
         xdg = MOCK / 'xdg-xfce-cfg'
         home_xdg.mkdir(); xdg.mkdir()
@@ -586,22 +604,36 @@ echo "xfconf-query $*" >> "$log"''')
         self.assertEqual((xdg / 'xfce4/xfconf/xfce-perchannel-xml/xfce4-panel.xml').read_text(), expected)
         self.assertFalse((home_xdg / '.config').exists())
         outside = MOCK / 'outside-xfce-panel'
-        home_sym = MOCK / 'home-xfce-sym'
-        (home_sym / '.config').mkdir(parents=True)
-        (home_sym / '.config/xfce4').symlink_to(outside)
-        self.assertEqual(run(runner, env={'HOME': str(home_sym), 'XDG_CONFIG_HOME': '', 'STARTUP': 'startxfce4'}).returncode, 0)
-        self.assertFalse(outside.exists())
+        outside_dir = MOCK / 'outside-xfce-dir'
+        outside_dir.mkdir()
+        for sym_case, rel, target in (('xfce4', '.config/xfce4', outside),
+                                      ('xfconf', '.config/xfce4/xfconf', outside_dir),
+                                      ('perchannel', '.config/xfce4/xfconf/xfce-perchannel-xml', outside_dir),
+                                      ('dst', '.config/xfce4/xfconf/xfce-perchannel-xml/xfce4-panel.xml', outside)):
+            with self.subTest(symlink=sym_case):
+                home_sym = MOCK / f'home-xfce-sym-{sym_case}'
+                link_path = home_sym / rel
+                link_path.parent.mkdir(parents=True)
+                link_path.symlink_to(target)
+                self.assertEqual(run(runner, env={'HOME': str(home_sym), 'XDG_CONFIG_HOME': '', 'STARTUP': 'startxfce4'}).returncode, 0)
+                self.assertFalse(outside.exists())
+                self.assertEqual(list(outside_dir.iterdir()), [])
         linked = MOCK / 'linked-xfce-cfg'
         linked.symlink_to(home_xdg, target_is_directory=True)
         self.assertEqual(run(runner, env={'HOME': str(home), 'XDG_CONFIG_HOME': str(linked) + '/', 'STARTUP': 'startxfce4'}).returncode, 0)
         self.assertFalse((home_xdg / 'xfce4').exists())
+        home_file = MOCK / 'home-xfce-file'
+        (home_file / '.config').mkdir(parents=True)
+        (home_file / '.config/xfce4').write_text('regular file\n')
+        self.assertEqual(run(runner, env={'HOME': str(home_file), 'XDG_CONFIG_HOME': '', 'STARTUP': 'startxfce4'}).returncode, 0)
+        self.assertEqual((home_file / '.config/xfce4').read_text(), 'regular file\n')
         for name, uid in [('xfce-admin', '0'), ('xfce-rel', '1000')]:
             h = MOCK / name
             h.mkdir()
             val = str(h) if uid == '0' else str(h.relative_to('/tmp'))
             self.assertEqual(run(runner, env={'HOME': val, 'TEST_UID': uid, 'STARTUP': 'startxfce4'}).returncode, 0)
             self.assertFalse((h / '.config').exists())
-        # 7) 동시 로그인 경합 시 먼저 쓴 파일을 보존, 쓰기 실패 시 미게시 및 set -e 로그인 유지
+        # 7) 동시 로그인 경합 시 먼저 쓴 파일을 보존, 쓰기 실패 시 새로 만든 빈 폴더만 정리하고 기존 빈 폴더는 보존, 재시도 성공
         h_race = MOCK / 'home-xfce-race'
         h_race.mkdir()
         env_race = {'HOME': str(h_race), 'XDG_CONFIG_HOME': 'relative', 'STARTUP': 'startxfce4'}
@@ -612,10 +644,20 @@ echo "xfconf-query $*" >> "$log"''')
         (MOCK / 'ln').unlink()
         h_fail = MOCK / 'home-xfce-fail'
         h_fail.mkdir()
+        h_fail_empty = MOCK / 'home-xfce-fail-empty'
+        (h_fail_empty / '.config/xfce4').mkdir(parents=True)
         self.mock('cat', 'echo partial; exit 1')
         self.assertEqual(run(runner, env={'HOME': str(h_fail), 'XDG_CONFIG_HOME': '', 'STARTUP': 'startxfce4'}).returncode, 0)
-        self.assertEqual(list((h_fail / '.config/xfce4/xfconf/xfce-perchannel-xml').iterdir()), [])
+        self.assertFalse((h_fail / '.config/xfce4').exists())
+        self.assertEqual(run(runner, env={'HOME': str(h_fail_empty), 'XDG_CONFIG_HOME': '', 'STARTUP': 'startxfce4'}).returncode, 0)
+        self.assertTrue((h_fail_empty / '.config/xfce4').is_dir())
+        self.assertFalse((h_fail_empty / '.config/xfce4/xfconf').exists())
         (MOCK / 'cat').unlink()
+        for h_retry in (h_fail, h_fail_empty):
+            self.assertEqual(run(runner, env={'HOME': str(h_retry), 'XDG_CONFIG_HOME': '', 'STARTUP': 'startxfce4'}).returncode, 0)
+            retry = h_retry / '.config/xfce4/xfconf/xfce-perchannel-xml/xfce4-panel.xml'
+            self.assertTrue(retry.is_file())
+            self.assertEqual(retry.read_text(), expected)
         h_bad = MOCK / 'home-xfce-bad'
         h_bad.mkdir()
         (h_bad / '.config').write_text('not a dir')
