@@ -97,6 +97,7 @@ if why=$(on_linux "$PROBE" < /dev/null 2>&1); then
   linux_job build "python3 test_build.py"
   linux_job esp "python3 test_esp.py"
   linux_job drivers "python3 test_drivers.py"
+  linux_job userspace "python3 test_userspace.py"
 else
   skip "Linux 빌드·ESP 도구·드라이버 시험 — $(printf '%s' "$why" | tr -d '\000\r' | head -1)"
 fi

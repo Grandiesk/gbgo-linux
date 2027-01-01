@@ -1,13 +1,25 @@
 #!/bin/sh
 # gbgo: 화면 밝기 0~10 단계 (F3 올림 / F2 내림, 최저 1단계 / Fn+F9 = 0단계 백라이트 끔)
 B=/sys/class/backlight/backlight
-MAX=$(cat $B/max_brightness)
-CUR=$(cat $B/brightness)
-L=$(( (CUR * 10 + MAX / 2) / MAX ))   # 현재 단계(반올림)
+MAX=$(cat "$B/max_brightness") || exit 1
+CUR=$(cat "$B/brightness") || exit 1
+for value in "$MAX" "$CUR"; do
+  case "$value" in ''|*[!0-9]*) exit 1 ;; esac
+done
+[ "$MAX" -gt 0 ] && [ "$CUR" -le "$MAX" ] || exit 1
+# 하드웨어 단계가 적어도 한 칸씩 이동하고 off만 0을 쓴다.
+steps=10
+[ "$MAX" -ge 10 ] || steps=$MAX
+L=$(( (CUR * steps + MAX / 2) / MAX ))
 case "$1" in
-  up)   L=$((L + 1)); [ $L -gt 10 ] && L=10 ;;
-  down) L=$((L - 1)); [ $L -lt 1 ] && L=1 ;;
+  up)   L=$((L + 1)); [ "$L" -le "$steps" ] || L=$steps ;;
+  down) L=$((L - 1)); [ "$L" -ge 1 ] || L=1 ;;
   off)  L=0 ;;
-  *)    echo "level $L/10"; exit 0 ;;
+  *)    echo "level $(( (CUR * 10 + MAX / 2) / MAX ))/10"; exit 0 ;;
 esac
-echo $(( L * MAX / 10 )) > $B/brightness
+target=$(( L * MAX / steps ))
+# 버림 때문에 같은 밝기에 머무는 경우(예: 최대 11, 현재 6)를 피한다.
+if [ "$1" = up ] && [ "$target" -le "$CUR" ] && [ "$CUR" -lt "$MAX" ]; then
+  target=$((CUR + 1))
+fi
+echo "$target" > "$B/brightness"

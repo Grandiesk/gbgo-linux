@@ -8,12 +8,21 @@ RAM_PROFILE="/tmp/gbgo-chromium-$UID_NUM"
 RAM_CACHE="/tmp/gbgo-chromium-cache-$UID_NUM"
 SAVE_DIR="$HOME/.config/chromium-saved"
 
-mkdir -p -m 700 "$RAM_PROFILE/Default" "$RAM_CACHE" "$SAVE_DIR/Default"
+for dir in "$RAM_PROFILE" "$RAM_CACHE"; do
+  mkdir -m 700 "$dir" 2>/dev/null || {
+    [ -d "$dir" ] && [ ! -L "$dir" ] && [ "$(stat -c %u "$dir")" = "$UID_NUM" ] ||
+      { echo "gbgo-browser: unsafe directory: $dir" >&2; exit 1; }
+    chmod 700 "$dir"
+  }
+done
+(umask 077; mkdir -p "$RAM_PROFILE/Default" "$SAVE_DIR/Default")
 
 if ! pgrep -u "$UID_NUM" -x chromium >/dev/null 2>&1; then
   rm -f "$RAM_PROFILE"/Singleton*
   if [ ! -f "$RAM_PROFILE/.ready" ]; then
-    [ -f "$SAVE_DIR/Local State" ] && cp -a "$SAVE_DIR/Local State" "$RAM_PROFILE/" 2>/dev/null || true
+    if [ -f "$SAVE_DIR/Local State" ]; then
+      cp -a "$SAVE_DIR/Local State" "$RAM_PROFILE/"
+    fi
     touch "$RAM_PROFILE/First Run"
     for rel in \
       "Cookies" "Cookies-wal" "Preferences" "Secure Preferences" \
@@ -22,7 +31,7 @@ if ! pgrep -u "$UID_NUM" -x chromium >/dev/null 2>&1; then
     do
       if [ -e "$SAVE_DIR/Default/$rel" ]; then
         rm -rf "$RAM_PROFILE/Default/$rel"
-        cp -a "$SAVE_DIR/Default/$rel" "$RAM_PROFILE/Default/" 2>/dev/null || true
+        cp -a "$SAVE_DIR/Default/$rel" "$RAM_PROFILE/Default/"
       fi
     done
     touch "$RAM_PROFILE/.ready"
@@ -32,7 +41,10 @@ fi
 save_session() {
   pgrep -u "$UID_NUM" -x chromium >/dev/null 2>&1 && return 0
   mkdir -p -m 700 "$SAVE_DIR/Default"
-  [ -f "$RAM_PROFILE/Local State" ] && cp -a "$RAM_PROFILE/Local State" "$SAVE_DIR/" 2>/dev/null || true
+  if [ -f "$RAM_PROFILE/Local State" ]; then
+    cp -a "$RAM_PROFILE/Local State" "$SAVE_DIR/Local State.tmp" &&
+      mv -f "$SAVE_DIR/Local State.tmp" "$SAVE_DIR/Local State" || true
+  fi
   for rel in \
     "Cookies" "Cookies-wal" "Preferences" "Secure Preferences" \
     "Login Data" "Login Data For Account" "Account Web Data" \
@@ -40,9 +52,9 @@ save_session() {
   do
     if [ -e "$RAM_PROFILE/Default/$rel" ]; then
       rm -rf "$SAVE_DIR/Default/$rel.tmp"
-      cp -a "$RAM_PROFILE/Default/$rel" "$SAVE_DIR/Default/$rel.tmp" 2>/dev/null || continue
+      cp -a "$RAM_PROFILE/Default/$rel" "$SAVE_DIR/Default/$rel.tmp" || continue
       rm -rf "$SAVE_DIR/Default/$rel"
-      mv "$SAVE_DIR/Default/$rel.tmp" "$SAVE_DIR/Default/$rel" 2>/dev/null || true
+      mv "$SAVE_DIR/Default/$rel.tmp" "$SAVE_DIR/Default/$rel" || true
     fi
   done
 }

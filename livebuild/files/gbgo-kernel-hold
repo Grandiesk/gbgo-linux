@@ -5,7 +5,8 @@
 #   gbgo-kernel-hold check    모두 고정돼 있으면 0
 # 고정해 둔 동안에는 커널 보안 업데이트도 자동으로 들어오지 않는다.
 set -eu
-pkgs=$(dpkg-query -W -f='${db:Status-Status} ${Package}\n' |
+installed=$(dpkg-query -W -f='${db:Status-Status} ${Package}\n')
+pkgs=$(printf '%s\n' "$installed" |
   sed -nE 's/^installed (linux-(image|headers|modules|base|binary|kbuild)-([0-9].*|arm64))$/\1/p')
 case "$pkgs" in *linux-image-*) ;; *) echo "gbgo-kernel-hold: 설치된 커널 패키지가 없음" >&2; exit 1 ;; esac
 check() {

@@ -73,7 +73,10 @@ INITRD="$BOOT_DIR/initrd.img-$KV"
 [ -s "$VMLINUZ" ] && [ -s "$INITRD" ] || fail "$KV vmlinuz/initrd not ready"
 [ -f "$PE_STRIP" ] || fail "$PE_STRIP missing"
 
-sha() { sha256sum < "$1" | cut -c1-64; }
+sha() {
+  line=$(sha256sum < "$1") || return 1
+  printf '%s\n' "${line%% *}"
+}
 WORK=$(mktemp -d /tmp/gbgo-sync.XXXXXX)
 python3 "$PE_STRIP" "$VMLINUZ" "$WORK/vmlinuz" >/dev/null || fail "PE signature strip failed: $VMLINUZ"
 
@@ -99,8 +102,9 @@ if [ "$MODE" = export ]; then
   mkdir "$OUT/gbgo"
   cp "$WORK/vmlinuz" "$WORK/initrd.img" "$OUT/gbgo/" || fail "copy failed"
   printf '%s\n' "$KV" > "$OUT/gbgo/kernel-version.txt"
+  want_v=$(sha "$OUT/gbgo/kernel-version.txt")
   printf '%s  ./gbgo/%s\n' "$want_k" vmlinuz "$want_i" initrd.img \
-    "$(sha "$OUT/gbgo/kernel-version.txt")" kernel-version.txt > "$OUT/SHA256SUMS"
+    "$want_v" kernel-version.txt > "$OUT/SHA256SUMS"
   sync "$OUT/gbgo/vmlinuz" "$OUT/gbgo/initrd.img" "$OUT/gbgo/kernel-version.txt" "$OUT/SHA256SUMS" "$OUT/gbgo" "$OUT" || fail "sync failed"
   (cd "$OUT" && sha256sum -c --quiet SHA256SUMS) || fail "verification failed: $OUT"
   log "exported $KV to $OUT; copy it to Windows and run setup-onetime-boot.ps1 -Pair <folder>"
@@ -139,7 +143,11 @@ fi
 if [ -n "$ekv" ] && [ ! -d "$MODULES_DIR/$ekv" ]; then
   log "WARNING: ESP boots $ekv but $MODULES_DIR/$ekv is missing"
 fi
-if [ "$(sha "$G/$k")" = "$(sha "$WORK/vmlinuz")" ] && [ "$(sha "$G/$i")" = "$(sha "$INITRD")" ]; then
+esp_k=$(sha "$G/$k") || fail "cannot hash ESP kernel"
+esp_i=$(sha "$G/$i") || fail "cannot hash ESP initrd"
+want_k=$(sha "$WORK/vmlinuz") || fail "cannot hash installed kernel"
+want_i=$(sha "$INITRD") || fail "cannot hash installed initrd"
+if [ "$esp_k" = "$want_k" ] && [ "$esp_i" = "$want_i" ]; then
   log "ESP is up to date ($KV)"
 else
   log "UPDATE NEEDED: ESP has ${ekv:-an unknown kernel}, installed is $KV. ESP was not changed."

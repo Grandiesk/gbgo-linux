@@ -14,7 +14,7 @@ Debian ARM64 기반 하나를 공유하고 사용 목적에 따라 세션을 선
 
 ## Phase 1 — 실기 기본 동작
 
-Galaxy Book Go LTE에서 CUI로 부팅한 뒤 키보드와 터치패드 입력, Wi-Fi 연결과 재연결, 충전기 연결·분리 및 충전 상한 동작을 확인한다. 아래 네 경로는 Debian `7.3.4+deb13-arm64` 실기에서 일부 동작을 확인했고, 각 항목에 적은 나머지 실기 확인이 남았다. 드라이버 오류·해제 경로의 회귀 시험은 C 소스를 커널 모형(`tests/kstub.h`)과 함께 컴파일해 실행한 것이라 실제 커널이나 칩의 오류 동작을 보장하지 않는다.
+Galaxy Book Go LTE에서 CUI로 부팅한 뒤 키보드와 터치패드 입력, Wi-Fi 연결과 재연결, 충전기 연결·분리 및 충전 상한 동작을 확인한다. 아래 항목들은 Debian `7.3.4+deb13-arm64` 실기에서 일부 동작을 확인했고, 각 항목에 적은 나머지 실기 확인이 남았다. 드라이버 오류·해제 경로의 회귀 시험은 C 소스를 커널 모형(`tests/kstub.h`)과 함께 컴파일해 실행한 것이라 실제 커널이나 칩의 오류 동작을 보장하지 않는다.
 
 1. **BQ25710** — 기존에는 ChargeOption0 읽기 오류를 무시하고 쓰기 오류도 로그만 남겨 워치독이 꺼져 있어도 주기적으로 충전을 요청할 수 있었다. 이제 14:13 비트가 175초 설정인지 확인하고, 변경하면 다시 읽는다. 실패하면 전원 공급 장치 등록과 작업 예약 전에 probe를 중단하고, 이전에 설정된 충전 전류가 남지 않도록 0을 쓴다. 이 쓰기도 실패하면 `cannot stop charging` 로그를 남기며, 이때는 충전이 계속될 수 있으므로 어댑터를 뺀다.
    - **실기 확인됨 (`7.3.4+deb13-arm64`)**: 워치독 175초 설정·되읽기 성공(레지스터 `0xe70e`), `/sys/class/power_supply/bq25710-charger` 등록, `charge_limit=100`에서 설정 2048 mA·배터리 `+344 mA` 충전, `charge_limit=85`로 되돌리자 `0 mA`로 정지.
@@ -30,6 +30,9 @@ Galaxy Book Go LTE에서 CUI로 부팅한 뒤 키보드와 터치패드 입력, 
    - **모형 시험 통과**: 커널 모형(`tests/kstub.h`) 컴파일 시험 11개 경우(`tests/ps8743_test.c`)와 `tests/mutants.py` 새 변이 9개 검출을 확인했다.
    - **실기 확인됨 (`7.3.4+deb13-arm64`)**: 최신 `ps8743` DKMS 배포 후 PS8743 시험 DTB 1회 부팅 통과·ESP 원복 확인. `read_only=1`에서 GPIO 67이 `out high`가 되어도 30초 감시 동안 USB 루트·허브 장치 번호 유지 및 루트 64 MiB 직접 읽기 정상, rev `0b.00`·`mode=0x00`·`status=0x69`·`1-0010-mux`/`1-0010-switch` 생성을 확인했다. DT에서는 포트 B(`7-0033`) connector만 먹스를 참조하며 `s2mm005` 적재 시 `ps8743_mux` 참조 수가 0→4로 증가했다. `read_only=0`에서 칩 ID `0x87`/`0x41`과 EQ(`0xa0`/`0x40`/`0x80`/`0x40`)를 확인했고, 임시 시험 모듈로 포트 B connector switch/mux를 호출해 NORMAL `0xba`(status `0x69`), REVERSE `0xbe`(status `0x6d`), NONE `default_usb3=Y`→`0xba`·`N`→`0xab`(status `0x40`), mux SAFE `0xab`·USB `0xba`, 1초 폴링 및 방향 100회 전환 되읽기 불일치 0을 확인했다. `s2mm005`는 포트 B를 `attach=1 orient=1`(NORMAL)로 보고했고, 포트 B IRQ 바인딩 20초 인터럽트 0회·재바인딩 3회·`s2mm005`→`ps8743` 순서 제거 모두 오류 없이 통과했다(제거 뒤 GPIO 67은 high 유지, 재부팅 시 in low).
    - **실기 확인 남음**: USB-C 장치 양방향 SuperSpeed 연결과 물리적 배선 소속 포트, `s2mm005`가 보낸 REVERSE로 `0xbe`가 되는지, 절전 복귀, 실제 `s2mm005` 인터럽트. DP와 액세서리는 이를 통지할 포트 드라이버가 없어 현재 실기에서는 시험할 수 없다.
+5. **사용자 공간 스크립트** — `gbgo-brightness`(입력 검증·버림 정체 방지), `gbgo-hidkeys`(`hidraw` 열기 유지로 연타 유실 방지), `gbgo-lid`(인자 안전 전달·최소 밝기 1 보장), `gbgo-browser`(임시 폴더 소유·심볼릭 링크 검증과 종료 저장 보강), `gbgo-crd`·`gbgo-desktop`(30초 preload 대기 상한·`fcitx5` 복사), `gbgo-kernel-hold`·`gbgo-sync-esp.example`(오류 전파)을 고치고 회귀 시험(`tests/test_userspace.py`, `tests/test_esp.py`)을 추가했다.
+   - **실기 배포됨 (`7.3.4+deb13-arm64`)**: 6개 스크립트(`/usr/local/sbin/gbgo-brightness`, `gbgo-hidkeys`, `gbgo-lid`, `/usr/local/bin/gbgo-browser`, `desktop`, `crd`)를 백업 후 배포했고 `gbgo-hidkeys.service` 재시작 및 실패 유닛 없음을 확인했다.
+   - **실기 확인 남음**: Fn F2/F3 밝기 단계·최저 1단계, Fn+F9 백라이트 끔·F3 복귀·Fn+F9 연타, 덮개 닫기/열기(CUI·labwc)·밝기 0에서 열 때 40% 복귀, `desktop`/`crd` 실행·한글 입력·브라우저 재로그인/프로필 보존, 부팅 직후 `crd`/`desktop`의 30초 preload 대기 상한 동작(이번 부팅 preload 31초, 부팅 52초 완료).
 
 ## Phase 2 — 개인용 원격 접속 클라이언트
 
@@ -58,6 +61,7 @@ LightDM으로 로그인해 Xfce를 사용하는 경량 데스크톱을 제공한
 이 작업은 리눅스 커널에 제출하지 않고 이 저장소에서만 유지한다. 가져다 쓰기 전에 아래 문제를 먼저 확인하기 바란다. 아직 고치지 않은 것들이다.
 
 - **커널 보안 업데이트**: 커널과 헤더 버전을 고정하므로 보안 업데이트가 자동으로 들어오지 않는다. 새 커널은 [직접 갱신](docs/kernel-update.md#갱신)해야 한다.
+- **노트북 구버전 `gbgo-sync-esp`와 `gbgo-kernel-hold` 미설치**: 실기에 남아 있는 `/usr/local/sbin/gbgo-sync-esp`(initramfs 훅 연계)는 2026-12-12 구버전으로, 커널 갱신이나 `update-initramfs` 때 ESP의 `vmlinuz`·`initrd.img`를 직접 덮어쓰며 공간이 부족하면 기존 파일을 먼저 지워 도중 전원이 끊기면 부팅되지 않을 수 있다. `gbgo-kernel-hold`도 설치돼 있지 않고 `apt-mark showhold`가 비어 있다. 저장소의 읽기 전용 알림 버전(`livebuild/files/gbgo-sync-esp.example`)으로 교체하고 `gbgo-kernel-hold`를 설치·적용할 예정이다.
 - **Linux 기본 부팅**: ESP에 커널을 한 벌만 두는 방식은 Windows가 기본이고 Linux를 1회 부팅으로 시작한다는 전제에 기댄다. Linux를 기본 부팅으로 바꾸면 이 방식을 다시 검토해야 한다.
 - **펌웨어 부팅 순서**: Linux 항목을 처음 만들 때(`bcdedit /copy`) 펌웨어 부팅 순서가 바뀌지 않는지 확인하지 않았다. 실기에서 [전후를 비교](docs/kernel-update.md#실기에서-먼저-확인할-것)해야 한다.
 - **ESP 교체 중 전원 차단**: 스크립트가 끊긴 지점마다 복구되는 것은 시험했지만, 실제 FAT에서 전원이 끊겨 파일시스템 자체가 손상되는 경우는 확인하지 않았다.

@@ -9,18 +9,24 @@ fi
 
 if [ ! -f /run/gbgo-preload.done ]; then
   printf '데스크톱 메모리 적재 중...'
+  remaining=30
   while [ ! -f /run/gbgo-preload.done ]; do
+    if [ "$remaining" -eq 0 ]; then
+      printf ' 캐시 준비를 기다리지 않고 시작합니다.\n' >&2
+      break
+    fi
+    remaining=$((remaining - 1))
     printf '.'
     sleep 1
   done
-  printf ' 완료\n'
+  if [ -f /run/gbgo-preload.done ]; then printf ' 완료\n'; fi
 fi
 
 # 최초 실행 시 한글(fcitx5-hangul) 기본 프로필 자동 배치
 FC_DIR="$HOME/.config/fcitx5"
 if [ ! -f "$FC_DIR/profile" ] && [ -d /usr/local/share/gbgo/fcitx5 ]; then
   mkdir -p "$FC_DIR"
-  cp -rn /usr/local/share/gbgo/fcitx5/* "$FC_DIR/"
+  cp -rn /usr/local/share/gbgo/fcitx5/. "$FC_DIR/"
 fi
 
 export GBGO_DESKTOP=1

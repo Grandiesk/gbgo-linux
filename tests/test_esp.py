@@ -118,6 +118,18 @@ class Esp(unittest.TestCase):
         (MODS / KV1).rmdir()
         self.assertIn(f'WARNING: ESP boots {KV1}', self.sync('--hook', KV2).out)
 
+    def test_hash_failure(self):
+        tool = MOCK / 'sha256sum'
+        tool.write_text('#!/bin/sh\nexit 1\n')
+        tool.chmod(0o755)
+        self.assertNotEqual(self.sync('--check').returncode, 0)
+        p = self.sync('--hook', KV1)
+        self.assertEqual(p.returncode, 0)
+        self.assertIn('ERROR', p.out)
+        self.assertNotIn('up to date', p.out)
+        self.assertNotEqual(self.sync('--export', str(OUT)).returncode, 0)
+        self.assertFalse(OUT.exists())
+
     # --- 내보내기 ---
     def test_export(self):
         self.kernel(KV2, 'two')

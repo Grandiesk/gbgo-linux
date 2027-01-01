@@ -8,11 +8,12 @@ wayland_dpms() {
   mode=$1
   for r in /run/user/*; do
     [ -d "$r" ] || continue
-    uid=$(stat -c %u "$r")
-    usr=$(id -nu "$uid" 2>/dev/null || continue)
+    uid=$(stat -c %u "$r") || continue
+    usr=$(id -nu "$uid" 2>/dev/null) || continue
     for s in "$r"/wayland-*; do
       [ -S "$s" ] || continue
-      su -s /bin/sh "$usr" -c "XDG_RUNTIME_DIR=$r WAYLAND_DISPLAY=$(basename "$s") wlopm --$mode '*' >/dev/null 2>&1" || true
+      su -s /bin/sh -c 'XDG_RUNTIME_DIR="$1" WAYLAND_DISPLAY="$2" wlopm "--$3" "*"' \
+        "$usr" sh "$r" "${s##*/}" "$mode" >/dev/null 2>&1 || true
     done
   done
 }
@@ -25,7 +26,10 @@ case "${1:-status}" in
   open|on)
     if [ -r "$BL/brightness" ] && [ "$(cat "$BL/brightness")" -eq 0 ]; then
       max=$(cat "$BL/max_brightness")
-      echo $(( max * 4 / 10 )) > "$BL/brightness"
+      [ "$max" -gt 0 ] || exit 1
+      level=$(( max * 4 / 10 ))
+      [ "$level" -gt 0 ] || level=1
+      echo "$level" > "$BL/brightness"
     fi
     [ -w "$BL/bl_power" ] && echo 0 > "$BL/bl_power"
     wayland_dpms on
