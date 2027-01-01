@@ -164,7 +164,13 @@ function Get-EspState($entry) {
     if ($ok -and $r.Loader) { $r.State = 'linux' }
     $r
 }
-function Test-EspLoader($path) { $path -match '^\\gbgo\\' -and (Get-Size "$letter$path") -gt 0 }
+function Test-EspLoader($path) {
+    if (Test-Path -LiteralPath "$G\pair.env") {
+        if ($path -notmatch '^\\gbgo\\loader-[0-9a-f]{16}\\grubaa64\.efi$') { return $false }
+    } elseif ($path -ne '\gbgo\grubaa64.efi') { return $false }
+    $dir = Split-Path -Parent "$letter$path"
+    (Get-Size "$letter$path") -gt 0 -and (Get-Size "$dir\grub.cfg") -gt 0 -and (Get-Size "$dir\dtb\lte-full.dtb") -gt 0
+}
 # 삭제만으로는 언제 장치에 반영될지 알 수 없다. 내용을 먼저 무효로 덮어 내려보낸 뒤 지운다.
 function Clear-Record {
     foreach ($p in @(Get-Files $G | Where-Object { $_ -match '^pair[^\\]*\.env$' })) {

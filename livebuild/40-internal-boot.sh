@@ -15,8 +15,12 @@ G=$OUT/gbgo
 . "$SRC/livebuild/build-lib.sh"
 safe_rm_tree "$OUT"; mkdir -p "$G/dtb"
 
-cp "$E/vmlinuz" "$E/initrd.img" "$G/"
 KV=$(latest_kernel "$R")
+# 30단계 뒤 루트가 바뀌었으면 예전 파일에 새 버전 이름을 붙이지 않는다.
+python3 "$SRC/livebuild/pe-strip-sig.py" "$R/boot/vmlinuz-$KV" "$G/vmlinuz"
+cmp "$E/vmlinuz" "$G/vmlinuz" || die "30단계 이후 커널 변경: $KV"
+cp "$E/initrd.img" "$G/"
+cmp "$R/boot/initrd.img-$KV" "$G/initrd.img" || die "30단계 이후 initrd 변경: $KV"
 printf '%s\n' "$KV" > "$G/kernel-version.txt"
 cp "$E/dtb/lte-full.dtb" "$E/dtb/safe.dtb" "$G/dtb/"
 if [ -f "$SRC/dts/sc7180-samsung-galaxy-book-go-lte-usbc-test.dtb" ]; then

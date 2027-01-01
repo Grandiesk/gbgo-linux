@@ -23,7 +23,7 @@ Windows의 1회 부팅 항목에서 내장 ESP의 GRUB을 시작한다. GRUB은 
 
 ## 재현 범위와 준비물
 
-저장소 루트에서 다음 명령으로 소스 구문과 회귀 시험을 돌린다. 임시 폴더의 파일과 모의 명령만 쓰며 디스크 기록이나 부팅을 수행하지 않고 관리자 권한도 필요 없다. Linux 시험에는 Python 3, dosfstools, mtools, e2fsprogs, fdisk, device-tree-compiler, grub-common, gcc와 비특권 사용자 네임스페이스가 필요하다. Windows에서는 Git Bash로 실행하며 Linux 시험은 WSL Debian에서 돈다. 환경이 없는 시험은 `SKIP`으로 표시한다.
+저장소 루트에서 다음 명령으로 소스 구문과 회귀 시험을 돌린다. 임시 폴더의 파일과 모의 명령만 쓰며 디스크 기록이나 부팅을 수행하지 않고 관리자 권한도 필요 없다. Linux 시험에는 Python 3, dosfstools, mtools, e2fsprogs, fdisk, device-tree-compiler, grub-common, gcc와 비특권 사용자 네임스페이스가 필요하다. Windows에서는 Git Bash로 실행하며 Linux 시험은 WSL Debian에서, ESP 교체·복구(`setup`) 시험은 기본적으로 Windows PowerShell 5.1(`powershell.exe`)에서 돈다. 환경이 없는 시험은 `SKIP`으로 표시한다.
 
 ```sh
 sh scripts/test.sh

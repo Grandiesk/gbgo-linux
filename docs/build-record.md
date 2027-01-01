@@ -19,7 +19,7 @@
 GBGO_SNAPSHOT=20261213T000000Z sh livebuild/10-rootfs.sh.example
 ```
 
-주소와 옵션이 전달되는 것까지만 시험했다. 실제 저장소에서 내려받아 루트를 만드는 시험은 하지 않았다.
+주소와 옵션이 전달되는 것까지만 시험했다. `10-rootfs.sh.example`은 `mmdebstrap`이 복사한 빌드 PC의 `/etc/resolv.conf`를 제거하고(`hostname` 정리는 미수정), `27`/`30`단계는 대상 루트의 `resolv.conf`를 임시 보관했다가 종료 시(이전 강제 종료 잔여분 포함) 복원한다. 실제 저장소에서 내려받아 arm64 chroot로 루트를 만드는 전체 시험은 하지 않았다.
 
 ## 실기 루트 스냅샷
 

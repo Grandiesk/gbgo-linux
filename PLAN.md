@@ -8,9 +8,9 @@ Debian ARM64 기반 하나를 공유하고 사용 목적에 따라 세션을 선
 
 세 항목을 구현하고 가상 디스크, 임시 폴더와 모의 명령으로 회귀 시험을 만들었다(`sh scripts/test.sh`). 실제 USB 기록, 실제 ESP 교체와 복구, 기기의 GRUB·펌웨어 부팅, 실제 저장소를 쓰는 전체 이미지 빌드는 아직 확인하지 않았다.
 
-1. **USB 기록 전** 대상 고유 ID를 다시 확인하고 입력 이미지의 해제 길이와 SHA-256을 첫 쓰기 전에 검증한다.
-2. **커널 갱신 전** ESP의 커널·initrd, 쌍 기록, 부트로더와 부팅 항목 경로를 Windows 드라이브에 백업하고 검증한 뒤 교체한다. ESP에는 커널을 한 벌만 두며, 교체 중 끊기면 부팅 가능한 Linux가 없을 수 있어 [Windows에서 복구한다](docs/kernel-update.md). 모든 중단·실패 지점에서 복구되는지 시험한다.
-3. **이미지 재생성 전** 잔류 마운트가 있으면 삭제를 중단하고, 루트 생성·initramfs·파일시스템 검사·압축·검증 실패가 종료 코드에 반영되도록 한다. 패키지 버전과 스냅샷 생성 절차를 [기록한다](docs/build-record.md).
+1. **USB 기록 전** 대상 고유 ID를 다시 확인하고 입력 이미지의 해제 길이와 SHA-256을 첫 쓰기 전에 검증한다. 파티션이 없는 USB(`NotFound`만 허용) 처리, `Sysnative`/`System32` 분기와 `bcdedit`·`shutdown` 종료 코드 검사를 보강해 Windows PowerShell 5.1/7 모의 시험(`tests/flash.tests.ps1`)을 통과했다. 실제 볼륨 잠금·원시 쓰기·파티션 없는 USB 재기록과 검증 뒤 `setup-onetime-boot`·`bcdedit` 단계는 실기 미확인이다.
+2. **커널 갱신 전** ESP의 커널·initrd, 쌍 기록, 부트로더와 부팅 항목 경로를 Windows 드라이브에 백업하고 검증한 뒤 교체한다. ESP에는 커널을 한 벌만 두며, 교체 중 끊기면 부팅 가능한 Linux가 없을 수 있어 [Windows에서 복구한다](docs/kernel-update.md). 로더 경로 형식과 `grub.cfg`·`dtb\lte-full.dtb` 동시 검사까지 포함해 모든 중단·실패 지점 복구를 Windows PowerShell 5.1 기본 시험(`tests/setup.tests.ps1`)으로 검증했다. 실제 ESP 교체·복구와 1회 부팅은 실기 미확인이다.
+3. **이미지 재생성 전** 잔류 마운트가 있으면 삭제를 중단하고, 루트 생성·initramfs·파일시스템 검사·압축·검증 실패가 종료 코드에 반영되도록 한다. `10-rootfs`의 빌드 PC DNS 제거, `27`/`30`단계의 `resolv.conf` 안전 교체·강제 종료 복원, 필수 GRUB 모듈·결과물 크기 확인, `pipefail` 해시 검사와 `40-internal-boot`의 커널·initrd 변경 감지를 보강했고 모의 시험(`tests/test_build.py`)을 통과했다. 실제 저장소를 쓰는 arm64 chroot 전체 빌드는 아직 확인하지 않았다. 패키지 버전과 스냅샷 생성 절차를 [기록한다](docs/build-record.md).
 
 ## Phase 1 — 실기 기본 동작
 
@@ -65,6 +65,7 @@ LightDM으로 로그인해 Xfce를 사용하는 경량 데스크톱을 제공한
 - **Linux 기본 부팅**: ESP에 커널을 한 벌만 두는 방식은 Windows가 기본이고 Linux를 1회 부팅으로 시작한다는 전제에 기댄다. Linux를 기본 부팅으로 바꾸면 이 방식을 다시 검토해야 한다.
 - **펌웨어 부팅 순서**: Linux 항목을 처음 만들 때(`bcdedit /copy`) 펌웨어 부팅 순서가 바뀌지 않는지 확인하지 않았다. 실기에서 [전후를 비교](docs/kernel-update.md#실기에서-먼저-확인할-것)해야 한다.
 - **ESP 교체 중 전원 차단**: 스크립트가 끊긴 지점마다 복구되는 것은 시험했지만, 실제 FAT에서 전원이 끊겨 파일시스템 자체가 손상되는 경우는 확인하지 않았다.
+- **루트 생성 시 빌드 PC 호스트명 복사**: [10-rootfs.sh.example](livebuild/10-rootfs.sh.example)에서 `mmdebstrap`이 복사하는 빌드 PC의 `/etc/resolv.conf`는 제거하도록 고쳤지만, `/etc/hostname`은 아직 새 루트에 그대로 남을 수 있다. 고정된 호스트명을 쓰도록 보완할 예정이다.
 - **USB QMP PHY 전원** — [기본 DTS](dts/sc7180-samsung-galaxy-book-go-lte.dts)의 `&usb_1_qmpphy`는 Linux 6.12의 SC7180 Aspire 1·IDP와 같이 `vdda-phy-supply`에 `vreg_l3c_1p2`, `vdda-pll-supply`에 `vreg_l4a_0p8`을 지정한다. 이후 [Qualcomm for-next의 같은 보드들](https://git.kernel.org/pub/scm/linux/kernel/git/qcom/linux.git/tree/arch/arm64/boot/dts/qcom?id=fe13a9e3e62e03e2d6daa2754c77a6377b1b12da)은 두 전원 참조가 반대다. 이 기기에서 전원 연결과 USB 3 동작을 확인하기 전까지 변경을 보류한다.
 - **화면 GPIO**: 화면은 나오지만, 브리지에 쓰는 GPIO 19·22·51은 이 기기의 DSDT에서 USB-C 입력이고 20은 오디오 소유다. 올바른 핀은 아직 모른다. 패널 전원으로 적은 GPIO 72도 백라이트용일 가능성이 있다.
 - **USB-C PD 시험용 DTS**: [시험용 DTS](dts/sc7180-samsung-galaxy-book-go-lte-usbc-test.dts)는 SuperSpeed 스위치를 PD 컨트롤러 두 개 가운데 다른 쪽에 연결했을 가능성이 높다. 좌우 포트 이름도 바뀌었을 수 있다. 포트에 직접 꽂아 확인한 뒤 고친다.

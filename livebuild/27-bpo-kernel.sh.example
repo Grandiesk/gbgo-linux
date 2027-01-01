@@ -16,7 +16,7 @@ cleanup() {
       umount "$R/$m" || { echo "!! $R/$m 마운트 해제 실패" >&2; [ "$rc" != 0 ] || rc=1; }
     fi
   done
-  rm -f "$R/etc/resolv.conf"
+  restore_resolver "$R" || rc=1
   exit "$rc"
 }
 trap cleanup EXIT
@@ -24,7 +24,7 @@ trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
 mount -t proc proc "$R/proc"; mount -t sysfs sys "$R/sys"; mount --bind /dev "$R/dev"; mount --bind /dev/pts "$R/dev/pts"
-cp /etc/resolv.conf "$R/etc/resolv.conf"
+use_host_resolver "$R"
 
 MIRROR=$(debian_mirror)
 VALID=true

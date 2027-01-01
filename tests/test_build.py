@@ -3,7 +3,7 @@ import hashlib, shlex, subprocess, unittest
 from pathlib import Path
 import hostns
 from hostns import B, KV1, KV2, MOCK, R, SRC, make_rootfs, mount_tmpfs, mounts, run
-from gbgolib import boot_pairs, write_exe
+from gbgolib import boot_pairs, fake_initrd, fake_kernel, write_exe
 
 LB = SRC / 'livebuild'
 OUT = SRC / 'out'
@@ -61,6 +61,25 @@ exit {rc}
         self.mmdebstrap(25)
         self.assertFails(run(LB / '10-rootfs.sh'))
         self.assertTrue((R / f'boot/vmlinuz-{KV1}').exists(), '실패했는데 기존 루트가 사라짐')
+
+    def test_build_host_dns_is_not_shipped(self):
+        """mmdebstrap 은 빌드 PC 의 resolv.conf 를 새 루트에 복사해 둔다."""
+        self.mmdebstrap(0)
+        conf = Path('/tmp/newroot/etc/resolv.conf')
+        conf.write_text('nameserver 192.0.2.1\n')
+        self.assertOk(run(LB / '10-rootfs.sh'))
+        self.assertFalse((R / 'etc/resolv.conf').exists())
+        conf.unlink()
+        conf.symlink_to('../run/resolv.conf')
+        self.assertOk(run(LB / '10-rootfs.sh'))
+        self.assertTrue((R / 'etc/resolv.conf').is_symlink())
+
+    def test_partial_kernel_list(self):
+        make_rootfs()
+        self.mmdebstrap(0)
+        write_exe(MOCK / 'find', '#!/bin/sh\n/usr/bin/find "$@"\nexit 1\n')
+        self.assertFails(run(LB / '10-rootfs.sh'))
+        self.assertTrue((R / f'boot/vmlinuz-{KV1}').exists())
 
     def test_mmdebstrap_failure_with_plausible_root(self):
         """파일은 다 있어 보여도 종료 코드가 실패면 실패다."""
@@ -166,9 +185,33 @@ esac
             self.assertEqual(p.out.splitlines(), ['--hook', *args])
 
     def test_initramfs_failure(self):
+        target = B / 'resolver'
+        target.write_text('original')
+        (R / 'etc/resolv.conf').symlink_to(target)
         self.chroot('echo "E: mkinitramfs failure"; exit 1')
         self.assertFails(run(LB / '27-bpo-kernel.sh'))
         self.assertEqual(self.left(), [])
+        self.assertEqual(target.read_text(), 'original')
+        self.assertTrue((R / 'etc/resolv.conf').is_symlink())
+
+    def test_resolver_after_killed_run(self):
+        """강제로 꺼진 실행이 남긴 빌드 PC 의 DNS 를 원본으로 여기지 않는다."""
+        conf = R / 'etc/resolv.conf'
+        left = R / 'etc/.gbgo-dns.killed'
+        for original in (True, False):
+            with self.subTest(original=original):
+                left.mkdir(exist_ok=True)
+                if original:
+                    (left / 'original').symlink_to('../run/resolv.conf')
+                else:
+                    (left / 'absent').touch()
+                conf.unlink(missing_ok=True)
+                conf.write_text('nameserver 192.0.2.1\n')
+                self.chroot()
+                self.assertOk(run(LB / '27-bpo-kernel.sh'))
+                self.assertEqual(conf.is_symlink(), original)
+                self.assertFalse(conf.exists())
+                self.assertEqual(list((R / 'etc').glob('.gbgo-dns*')), [])
 
     def test_damaged_initrd(self):
         f = R / f'boot/initrd.img-{KV1}'
@@ -289,6 +332,23 @@ case "$d" in */out/gbgo-live.img*) printf X | dd of="$d" bs=1 seek=5000000 conv=
         self.assertFails(run(LB / '30-image.sh'))
         self.assertNoImage()
 
+    def test_hash_error(self):
+        write_exe(MOCK / 'sha256sum', '#!/bin/sh\nexit 1\n')
+        self.assertFails(run(LB / '30-image.sh'))
+        self.assertNoImage()
+
+    def test_missing_grub_module(self):
+        (R / 'usr/lib/grub/arm64-efi/fdt.mod').unlink()
+        self.assertFails(run(LB / '30-image.sh'))
+        self.assertNoImage()
+
+    def test_other_initrd_release(self):
+        (R / f'boot/initrd.img-{KV1}').write_bytes(fake_initrd(KV1.replace('.', 'x'), 'other'))
+        resolv = R / 'etc/resolv.conf'
+        resolv.write_text('keep')
+        self.assertFails(run(LB / '30-image.sh'))
+        self.assertEqual(resolv.read_text(), 'keep')
+
 
 class EspPackage(Base):
     def setUp(self):
@@ -296,8 +356,27 @@ class EspPackage(Base):
         make_rootfs()
         e = B / 'esp'
         (e / 'dtb').mkdir(parents=True)
-        for n in ('vmlinuz', 'initrd.img', 'dtb/lte-full.dtb', 'dtb/safe.dtb'):
+        for n in ('dtb/lte-full.dtb', 'dtb/safe.dtb'):
             (e / n).write_text(n)
+        for p in (e / 'vmlinuz', R / f'boot/vmlinuz-{KV1}'):
+            p.write_bytes(fake_kernel('one', 4096, signed=False))
+        for p in (e / 'initrd.img', R / f'boot/initrd.img-{KV1}'):
+            p.write_bytes(fake_initrd(KV1, 'one', 4096))
+
+    def test_stale_stage(self):
+        for name in ('vmlinuz', 'initrd.img'):
+            p = B / 'esp' / name
+            data = p.read_bytes()
+            p.write_bytes(data + b'stale')
+            self.assertFails(run(LB / '40-internal-boot.sh'))
+            p.write_bytes(data)
+
+    def test_incomplete_manifest(self):
+        # 부트로더 구성 목록과 전체 목록을 하나씩 실패시킨다.
+        for name in ('grubenv', 'SHA256SUMS'):
+            with self.subTest(name):
+                write_exe(MOCK / 'find', f'#!/bin/sh\n/usr/bin/find "$@"\ncase "$*" in *{name}*) exit 1 ;; esac\n')
+                self.assertFails(run(LB / '40-internal-boot.sh'))
 
     def test_package(self):
         self.assertOk(run(LB / '40-internal-boot.sh'))
@@ -348,7 +427,9 @@ cd /root/gbgo-build && sha256sum gbgo-live.img > /opt/gbgo-remote/out/gbgo-live.
                 self.assertEqual((OUT / 'gbgo-live.img.gz').read_text(), 'previous')
 
     def test_gzip_failure_and_truncation(self):
-        for name, body in (('오류 종료', '/usr/bin/gzip "$@" | head -c 5000; exit 1'), ('성공으로 끝난 잘림', '/usr/bin/gzip "$@" | head -c 5000')):
+        for name, body in (('오류 종료', '/usr/bin/gzip "$@" | head -c 5000; exit 1'),
+                           ('성공으로 끝난 잘림', '/usr/bin/gzip "$@" | head -c 5000'),
+                           ('끝 8바이트 누락', '/usr/bin/gzip "$@" | head -c -8')):
             with self.subTest(name):
                 write_exe(MOCK / 'gzip', f'#!/bin/sh\ncase "$1" in -1) {body};; *) exec /usr/bin/gzip "$@";; esac\n')
                 self.assertFails(run(LB / 'rebuild-all.sh'))

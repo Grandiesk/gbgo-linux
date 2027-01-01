@@ -10,6 +10,7 @@ from pathlib import Path
 TREE = Path(__file__).resolve().parent.parent
 LB = 'livebuild/'
 SETUP, COMMON, RESTORE = (LB + f'{n}.ps1.example' for n in ('setup-onetime-boot', 'esp-common', 'restore-esp-backup'))
+FLASH = LB + 'laptop-flash-and-boot.ps1.example'
 GRUB, SYNC, HOLD = LB + 'files/grub-pair.cfg', LB + 'files/gbgo-sync-esp.example', LB + 'files/gbgo-kernel-hold'
 PS = 'drivers/ps8743/ps8743_mux.c'
 BQ, S2, PLOG = 'drivers/bq25710/bq25710_charger.c', 'drivers/s2mm005/s2mm005_pd.c', LB + 'files/gbgo-powerlog'
@@ -62,6 +63,11 @@ MUTANTS = [
     ('백업 정보의 해시 확인 생략', COMMON, '''"(?m)^$(Get-Sha "$dir\\info.txt")  \\./info\\.txt\\r?$"''', "'.'", 'setup-broken', '옛 백업의 info.txt 손상: 기본 복구'),
     ('검증에 실패한 백업을 지우기 근거로 인정', COMMON, 'catch { Write-Warning "쓸 수 없는 백업: $_"; continue }', '''catch { $sums = @{}; foreach ($l in Get-Content "$($b.Dir)\\SHA256SUMS") { $sums[$l.Substring(66)] = $l.Substring(0, 64) } }''', 'setup-broken', '깨진 백업(vmlinuz-*)은 지우기 근거가 아님'),
     ('되돌린 쌍 재확인 생략', RESTORE, "if ((Get-EspState $entry).State -ne 'linux' -or -not (Test-EspLoader $entry.Path)) {", 'if ($false) {', 'setup-broken', '손상되면 1회 부팅을 걸지 않음'),
+    # USB 기록과 이미지 빌드
+    ('파티션 없는 USB 에 기록하지 못함', FLASH, "if ($_.FullyQualifiedErrorId -notlike 'CmdletizationQuery_NotFound*') { throw }", 'throw', 'flash', '파티션 없는 USB'),
+    ('파티션 조회 실패를 무시', FLASH, "if ($_.FullyQualifiedErrorId -notlike 'CmdletizationQuery_NotFound*') { throw }", '', 'flash', '대상 확인 실패 partition'),
+    ('빌드 PC 의 DNS 설정이 이미지에 남음', LB + '10-rootfs.sh.example', '[ -L "$NEW/etc/resolv.conf" ] || rm -f "$NEW/etc/resolv.conf"\n', '', 'build', 'test_build_host_dns_is_not_shipped'),
+    ('강제 종료 뒤 임시 DNS 를 원본으로 여김', LB + 'build-lib.sh', '    [ ! -d "$resolver_tmp" ] || restore_resolver "$1" || die "이전 DNS 설정 복원 실패: $resolver_tmp"\n', '    :\n', 'build', 'test_resolver_after_killed_run'),
     # 드라이버와 전원 기록
     ('IRQ 복구 작업이 한 번만 실행됨', S2, 'if (!ok || !chip->irq_requested)\n\t\ts2mm005_schedule(chip);\n}', 'if (!chip->irq_requested || (ok && false))\n\t\ts2mm005_schedule(chip);\n}', 'drivers', 's2mm005_test wake'),
     ('첫 a3 응답을 연결로 채택', S2, 's[0] == 0xa3 || s[0] == 0', 's[0] == 0', 'drivers', 's2mm005_test wake'),

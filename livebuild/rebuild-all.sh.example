@@ -27,7 +27,8 @@ want=$(cut -c1-64 "$O/gbgo-live.img.sha256")
 trap 'rm -f "$GZ.tmp" "$O/gbgo-live.img.size.tmp"' EXIT
 gzip -1 -c "$IMG" > "$GZ.tmp" 2>> "$L" || fail "gzip"
 # 풀어 낸 내용의 해시가 30 단계에서 기록한 값과 같아야 한다. 잘리거나 깨진 압축본은 여기서 걸린다.
-got=$(gzip -dc "$GZ.tmp" 2>> "$L" | sha256sum | cut -c1-64)
+got=$(bash -o pipefail -c 'gzip -dc "$1" | sha256sum' _ "$GZ.tmp" 2>> "$L") || fail "gzip 해제·해시"
+got=${got%% *}
 [ "$got" = "$want" ] || fail "gzip 검증"
 stat -c %s "$IMG" > "$O/gbgo-live.img.size.tmp" || fail "크기 기록"
 mv -f "$GZ.tmp" "$GZ" || fail "압축본 배치"

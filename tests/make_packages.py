@@ -3,7 +3,7 @@ import shutil, subprocess, sys
 from pathlib import Path
 import hostns
 from hostns import B, KV1, KV2, SRC, make_rootfs, run
-from gbgolib import sha
+from gbgolib import fake_kernel, sha
 
 LEGACY_EFI = 'search --no-floppy --file --set=root /gbgo/grub.cfg\nconfigfile ($root)/gbgo/grub.cfg\n'
 LEGACY_CFG = '''search --no-floppy --file --set=root /gbgo/vmlinuz
@@ -24,6 +24,9 @@ for name, kver in (('one', KV1), ('two', KV2), ('three', KV2)):
     (e / 'dtb').mkdir(parents=True)
     for f in ('vmlinuz', 'initrd.img', 'dtb/lte-full.dtb', 'dtb/safe.dtb'):
         (e / f).write_bytes(f'{name} {f}\n'.encode() * 3000)
+    (e / 'vmlinuz').write_bytes(fake_kernel(name, 36000, signed=False))
+    for f in ('vmlinuz', 'initrd.img'):
+        shutil.copyfile(e / f, B / f'rootfs/boot/{f}-{kver}')
     p = run(SRC / 'livebuild/40-internal-boot.sh')
     if p.returncode:
         sys.exit(p.out)

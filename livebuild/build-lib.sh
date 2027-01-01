@@ -28,9 +28,40 @@ safe_rm_tree() {
 
 # 설치된 커널 중 최고 버전. 없으면 실패.
 latest_kernel() {
-  lk=$(find "$1/boot" -maxdepth 1 -name 'vmlinuz-*' | sed 's,.*/vmlinuz-,,' | sort -V | tail -1)
+  lk=$(bash -o pipefail -c 'find "$1/boot" -maxdepth 1 -name "vmlinuz-*" -printf "%f\n" | sort -V | tail -1' _ "$1") ||
+    die "$1/boot 커널 목록 확인 실패"
+  lk=${lk#vmlinuz-}
   [ -n "$lk" ] || die "$1/boot 에 커널이 없음"
   printf '%s\n' "$lk"
+}
+
+# 대상 루트의 DNS 설정은 링크일 수 있다. 그 대상을 따라 쓰지 않는다.
+resolver_tmp=
+use_host_resolver() {
+  # 지난 실행이 강제로 꺼졌으면 그때 옮겨 둔 원본부터 되돌린다.
+  for resolver_tmp in "$1"/etc/.gbgo-dns.*; do
+    [ ! -d "$resolver_tmp" ] || restore_resolver "$1" || die "이전 DNS 설정 복원 실패: $resolver_tmp"
+  done
+  resolver_tmp=
+  resolver_tmp=$(mktemp -d "$1/etc/.gbgo-dns.XXXXXX")
+  cp /etc/resolv.conf "$resolver_tmp/host"
+  if [ -e "$1/etc/resolv.conf" ] || [ -L "$1/etc/resolv.conf" ]; then
+    mv -T "$1/etc/resolv.conf" "$resolver_tmp/original"
+  else
+    touch "$resolver_tmp/absent"
+  fi
+  mv -T "$resolver_tmp/host" "$1/etc/resolv.conf"
+}
+
+restore_resolver() {
+  [ -n "$resolver_tmp" ] || return 0
+  if [ -e "$resolver_tmp/original" ] || [ -L "$resolver_tmp/original" ]; then
+    mv -fT "$resolver_tmp/original" "$1/etc/resolv.conf" || return 1
+  elif [ -f "$resolver_tmp/absent" ]; then
+    rm -f "$1/etc/resolv.conf" || return 1
+  fi
+  rm -f "$resolver_tmp/host" "$resolver_tmp/absent" && rmdir "$resolver_tmp" || return 1
+  resolver_tmp=
 }
 
 # initrd 를 끝까지 풀어 목록을 얻고, 같은 릴리스의 모듈이 들어 있는지 본다.
@@ -43,7 +74,7 @@ check_initrd() { # $1=루트 $2=커널 릴리스
   else
     chr lsinitramfs "/boot/initrd.img-$2" > "$ci_list" || { rm -f "$ci_list"; die "initrd 를 읽지 못함: $2 (호스트에 initramfs-tools-core 가 있으면 chroot 없이 검사한다)"; }
   fi
-  grep -q "lib/modules/$2/" "$ci_list" || { rm -f "$ci_list"; die "initrd 에 $2 모듈이 없음"; }
+  grep -Fq "lib/modules/$2/" "$ci_list" || { rm -f "$ci_list"; die "initrd 에 $2 모듈이 없음"; }
   rm -f "$ci_list"
 }
 
@@ -79,10 +110,11 @@ finish_esp_package() { # $1=패키지 디렉터리(안에 gbgo/) $2=GRUB arm64-e
     case " $fe_mods " in *" $m "*) ;; *) die "필수 GRUB 모듈 없음: $m" ;; esac
   done
   rm -f "$fe_g/grubaa64.efi" "$fe_g/loader-id" "$1/SHA256SUMS"
-  ( cd "$fe_g" && find . -type f ! -name vmlinuz ! -name initrd.img ! -name kernel-version.txt ! -name grubenv \
-      -print0 | LC_ALL=C sort -z | xargs -0 sha256sum ) > "$1/.loader-sums" || die "부트로더 구성 해시 실패"
+  ( cd "$fe_g" && bash -o pipefail -c 'find . -type f ! -name vmlinuz ! -name initrd.img ! -name kernel-version.txt ! -name grubenv \
+      -print0 | LC_ALL=C sort -z | xargs -0 -r sha256sum' ) > "$1/.loader-sums" || die "부트로더 구성 해시 실패"
   for m in $fe_mods; do sha256sum < "$2/$m.mod" || die "GRUB 모듈 읽기 실패: $m"; done >> "$1/.loader-sums"
-  fe_id=$(sha256sum "$1/.loader-sums" | cut -c1-16)
+  fe_hash=$(sha256sum < "$1/.loader-sums") || die "부트로더 ID 계산 실패"
+  fe_id=$(printf '%s\n' "$fe_hash" | cut -c1-16)
   cat > "$1/.embed.cfg" <<EOT
 search --no-floppy --file --set=root /gbgo/loader-$fe_id/grub.cfg
 set gbgo_loader=/gbgo/loader-$fe_id
@@ -96,7 +128,7 @@ EOT
   [ -s "$fe_g/grubaa64.efi" ] || die "GRUB 결과물이 비어 있음"
   printf '%s\n' "$fe_id" > "$fe_g/loader-id"
   rm -f "$1/.loader-sums" "$1/.embed.cfg"
-  ( cd "$1" && find . -type f ! -name 'SHA256SUMS*' -print0 | LC_ALL=C sort -z | xargs -0 sha256sum ) > "$1/SHA256SUMS.tmp" \
+  ( cd "$1" && bash -o pipefail -c 'find . -type f ! -name "SHA256SUMS*" -print0 | LC_ALL=C sort -z | xargs -0 -r sha256sum' ) > "$1/SHA256SUMS.tmp" \
     || die "SHA256SUMS 생성 실패"
   mv -f "$1/SHA256SUMS.tmp" "$1/SHA256SUMS"
 }

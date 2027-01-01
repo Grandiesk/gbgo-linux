@@ -454,6 +454,21 @@ try {
             Install @{ BootOnly = $true }
             Check "-BootOnly 는 부트로더가 없으면($w) 거부" ($global:t_err -match '부트로더' -and -not (Get-Bcd).Armed) $global:t_err
         }
+        foreach ($w in 'grub.cfg', 'dtb\lte-full.dtb', 'wrong-path') {
+            Reset-Esp 'one'; Invoke-Clear
+            $loader = (Get-Bcd).Path
+            if ($w -eq 'wrong-path') {
+                $file = "$work\bcd.txt"
+                [IO.File]::WriteAllText($file, [IO.File]::ReadAllText($file).Replace($loader, "$(Split-Path $loader)\grub.cfg"))
+            } else { [IO.File]::Delete("$work\esp$(Split-Path $loader)\$w") }
+            Install @{ BootOnly = $true }
+            Check "-BootOnly 는 불완전한 로더($w) 거부" ($global:t_err -and -not (Get-Bcd).Armed) $global:t_err
+        }
+        Reset-Esp 'one'; Invoke-Clear
+        $pair = "$work\pair [new]"
+        & "$M\Copy-Item" -LiteralPath "$Packages\two" -Destination $pair -Recurse
+        Install @{ Pair = $pair }
+        Check '대괄호가 있는 쌍 경로' (-not $global:t_err -and (Test-OnEsp 'two')) $global:t_err
         # 확인된 커널은 백업 목록에서 구분된다
         Reset-Esp 'one'; Install @{ ConfirmBoot = '7.3.4+deb13-arm64' }; Use-Package 'two'; Install; Use-Package 'three'; Install
         Check '부팅 확인된 백업 구분' ($global:t_out -match '커널 7\.3\.4\+deb13-arm64, 현재 복구 지점, 부팅 확인됨' -and $global:t_out -match '커널 7\.3\.10\+deb13-arm64, 추가 보관(?!, 부팅)') $global:t_out

@@ -33,6 +33,8 @@ tail -25 "$LOG"
 
 KV=$(latest_kernel "$NEW")
 [ -s "$NEW/boot/initrd.img-$KV" ] || die "initrd 가 만들어지지 않음: $KV"
+# mmdebstrap 이 복사해 둔 빌드 PC 의 DNS 설정은 이미지에 넣지 않는다.
+[ -L "$NEW/etc/resolv.conf" ] || rm -f "$NEW/etc/resolv.conf"
 record_packages "$NEW" "$B/rootfs-packages.tsv"
 printf 'date=%s\nmirror=%s\nmmdebstrap=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$MIRROR" \
   "$(dpkg-query -W -f='${Version}' mmdebstrap 2>/dev/null || echo unknown)" > "$B/rootfs-source.txt"

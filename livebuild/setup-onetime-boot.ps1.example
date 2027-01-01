@@ -35,7 +35,7 @@ if ($BootOnly) {
     }
     Set-BootOnce
     '다음 1회를 Linux 로 부팅'
-    if ($Reboot) { & "$Nat\shutdown.exe" /r /t 15 /c 'GBGO: one-time boot to Linux'; '15초 후 재부팅' }
+    if ($Reboot) { & "$Nat\shutdown.exe" /r /t 15 /c 'GBGO: one-time boot to Linux'; if ($LASTEXITCODE -ne 0) { throw '재부팅 요청 실패' }; '15초 후 재부팅' }
     return
 }
 
@@ -49,9 +49,9 @@ function Assert-Listed($dir, $sums, $names) {
 }
 Assert-Listed $src $pkg @('grubenv', 'loader-id', 'grubaa64.efi', 'grub.cfg', 'dtb\lte-full.dtb', 'dtb\safe.dtb')
 Assert-Listed $pairDir $pairSums @('vmlinuz', 'initrd.img', 'kernel-version.txt')
-$loaderId = (Get-Content "$src\gbgo\loader-id" -Raw).Trim()
+$loaderId = (Get-Content -LiteralPath "$src\gbgo\loader-id" -Raw).Trim()
 if ($loaderId -cnotmatch '^[0-9a-f]{16}$') { throw 'loader-id 형식 오류' }
-$kver = (Get-Content "$pairDir\gbgo\kernel-version.txt" -Raw).Trim()
+$kver = (Get-Content -LiteralPath "$pairDir\gbgo\kernel-version.txt" -Raw).Trim()
 if ($kver -notmatch '^[0-9A-Za-z.+~_-]{1,100}$') { throw 'kernel-version 형식 오류' }
 $newK = "vmlinuz-$($pairSums['gbgo\vmlinuz'])"; $newI = "initrd-$($pairSums['gbgo\initrd.img'])"
 $newPath = "\gbgo\loader-$loaderId\grubaa64.efi"
@@ -113,4 +113,4 @@ try {
 }
 "다음 1회 부팅: $newPath"
 "부팅에 성공하면 uname -r 출력을 넣어 setup-onetime-boot.ps1 -ConfirmBoot <버전> 을 실행할 것"
-if ($Reboot) { & "$Nat\shutdown.exe" /r /t 15 /c 'GBGO: one-time boot to Linux USB test'; '15초 후 재부팅' }
+if ($Reboot) { & "$Nat\shutdown.exe" /r /t 15 /c 'GBGO: one-time boot to Linux USB test'; if ($LASTEXITCODE -ne 0) { throw '재부팅 요청 실패' }; '15초 후 재부팅' }

@@ -18,7 +18,8 @@ cleanup() {
   if mountpoint -q "$R/proc"; then
     umount "$R/proc" || { echo "!! $R/proc 마운트 해제 실패" >&2; [ "$rc" != 0 ] || rc=1; }
   fi
-  rm -f "$R/etc/resolv.conf" "$OUT/gbgo-live.img.tmp" "$OUT/gbgo-live.img.sha256.tmp"
+  restore_resolver "$R" || rc=1
+  rm -f "$OUT/gbgo-live.img.tmp" "$OUT/gbgo-live.img.sha256.tmp"
   exit "$rc"
 }
 trap cleanup EXIT
@@ -52,10 +53,10 @@ echo "kernel $KV, initrd $(du -h "$E/initrd.img" | cut -f1)"
 # --- GRUB (arm64-efi, 독립 실행형) ---
 if [ ! -d "$R/usr/lib/grub/arm64-efi" ]; then
   mount -t proc proc "$R/proc"
-  cp /etc/resolv.conf "$R/etc/resolv.conf"
+  use_host_resolver "$R"
   chr sh -c 'apt-get update -qq && apt-get install -y -qq --no-install-recommends grub-efi-arm64-bin >/dev/null'
   umount "$R/proc"
-  rm -f "$R/etc/resolv.conf"
+  restore_resolver "$R"
 fi
 [ -d "$R/usr/lib/grub/arm64-efi" ] || { echo "!! grub-efi-arm64-bin 누락"; exit 1; }
 rm -rf "$R/var/cache/apt/archives/"*.deb "$R/var/lib/apt/lists/"*_dists_* "$R/var/lib/apt/lists/"*_Packages*
@@ -71,9 +72,13 @@ MODS=""
 for m in part_gpt fat ext2 search search_label configfile linux fdt normal echo all_video efi_gop gzio zstd; do
   if [ -f "$R/usr/lib/grub/arm64-efi/$m.mod" ]; then MODS="$MODS $m"; else echo "grub 모듈 없음(제외): $m"; fi
 done
+for m in part_gpt fat search search_label configfile linux fdt normal; do
+  case " $MODS " in *" $m "*) ;; *) die "필수 GRUB 모듈 없음: $m" ;; esac
+done
 grub-mkstandalone -O arm64-efi -d "$R/usr/lib/grub/arm64-efi" \
   --install-modules="$MODS" --modules="$MODS" --fonts="" --locales="" --themes="" \
   -o "$E/EFI/BOOT/BOOTAA64.EFI" "boot/grub/grub.cfg=$B/grub-embed.cfg"
+[ -s "$E/EFI/BOOT/BOOTAA64.EFI" ] || die "GRUB 결과물이 비어 있음"
 
 ARGS="root=LABEL=GBGO-ROOT rootwait ro clk_ignore_unused pd_ignore_unused msm.transparent_hugepage=0 panic=10 console=tty0"
 cat > "$E/grub/grub.cfg" <<EOF
@@ -103,7 +108,8 @@ printf '%s\r\n' 'Galaxy Book Go LTE Linux USB' \
 
 # --- 파티션 이미지 ---
 ESP_MB=512
-ROOT_USED_MB=$(du -sm --exclude=./boot/efi "$R" | cut -f1)
+usage=$(du -sm --exclude=./boot/efi "$R")
+ROOT_USED_MB=${usage%%[[:space:]]*}
 ROOT_MB=$(( ROOT_USED_MB + ${ROOT_FREE_MB:-2048} ))
 IMG=$B/gbgo-live.img
 rm -f "$IMG" "$B/esp.part" "$B/root.part" "$B/esp.check"
@@ -140,9 +146,11 @@ sfdisk --verify "$IMG" || die "파티션 테이블 검사 실패"
 sfdisk -l "$IMG"
 
 # 복사본의 해시가 원본과 같을 때만 이름을 바꿔 내놓는다.
-want=$(sha256sum "$IMG" | cut -c1-64)
+want=$(sha256sum < "$IMG")
+want=${want%% *}
 cp "$IMG" "$OUT/gbgo-live.img.tmp"
-got=$(sha256sum "$OUT/gbgo-live.img.tmp" | cut -c1-64)
+got=$(sha256sum < "$OUT/gbgo-live.img.tmp")
+got=${got%% *}
 [ "$want" = "$got" ] || die "이미지 복사본 검증 실패"
 rm -f "$OUT/gbgo-live.img.sha256"
 mv -f "$OUT/gbgo-live.img.tmp" "$OUT/gbgo-live.img"

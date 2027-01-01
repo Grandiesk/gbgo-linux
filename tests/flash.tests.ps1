@@ -37,8 +37,12 @@ public static class Raw {
 function Add-Type { if ($args -contains '-Name') { & $realAddType -Name Pwr -Namespace Gbgo -MemberDefinition 'public static uint SetThreadExecutionState(uint f) { return 0; }' } }
 function Get-Disk { [CmdletBinding()] param($Number) if ($PSBoundParameters.ContainsKey('Number')) { $global:t_disks | Where-Object Number -eq $Number } else { $global:t_disks } }
 function Get-Partition { [CmdletBinding()] param($DiskNumber, $DriveLetter)
+    if ($DriveLetter -and $global:t_query -eq 'drive') { return }
+    if (-not $DriveLetter -and $global:t_query -eq 'partition') { Write-Error 'query failed'; return }
+    # 파티션이 없는 디스크에서 Windows 가 실제로 내는 오류
+    if (-not $DriveLetter -and $global:t_query -eq 'empty') { Write-Error 'No MSFT_Partition objects found' -ErrorId 'CmdletizationQuery_NotFound_DiskNumber' -Category ObjectNotFound; return }
     if ($DriveLetter) { [pscustomobject]@{ DiskNumber = $global:t_windowsDisk } } else { [pscustomobject]@{ DiskNumber = $DiskNumber; Vol = $true } } }
-function Get-Volume { [CmdletBinding()] param([Parameter(ValueFromPipeline)]$p) process { [pscustomobject]@{ Path = '\\?\Volume{test}\' } } }
+function Get-Volume { [CmdletBinding()] param([Parameter(ValueFromPipeline)]$p) process { if ($global:t_query -eq 'volume') { Write-Error 'query failed'; return }; [pscustomobject]@{ Path = '\\?\Volume{test}\' } } }
 
 # 스크립트에서 도구 경로를 바꾸고, USB 검증 뒤의 재부팅·ESP 단계는 잘라낸다.
 $text = [IO.File]::ReadAllText("$Tree\livebuild\laptop-flash-and-boot.ps1.example")
@@ -73,6 +77,7 @@ function Reset {
     Set-Content "$work\gbgo-live.img.sha256" "$(Get-HashOf $image)  gbgo-live.img" -Encoding ASCII
     Set-Content "$work\gbgo-live.img.size" $image.Length -Encoding ASCII
     @{ UniqueId = 'USBSTOR\EXAMPLE&SER1'; SerialNumber = 'SER1'; Size = $size } | ConvertTo-Json | Set-Content "$work\target-disk.json" -Encoding UTF8
+    $global:t_query = $null
     $global:t_windowsDisk = 0
     $global:t_disks = @(New-Disk 3 'SER1')
 }
@@ -99,6 +104,12 @@ try {
     Check '정상 기록' ($LASTEXITCODE -eq 0 -and (Get-HashOf ([byte[]]$d[0..($image.Length - 1)])) -eq (Get-HashOf $image)) (Get-Content "$work\flash.log" -Encoding UTF8 -Raw)
     Check '이미지 뒤쪽은 그대로' ($d[5MB] -eq 0xAA -and $d.Length -eq 6MB) '이미지 길이를 넘어 기록됨'
 
+    # GPT 는 마지막에 쓰므로, 기록이 끊긴 USB 에는 파티션이 없다. 다시 기록할 수 있어야 한다.
+    Reset; $global:t_query = 'empty'; $global:LASTEXITCODE = 0
+    & "$work\flash.ps1"
+    $d = [IO.File]::ReadAllBytes("$work\disk-3-SER1.bin")
+    Check '파티션 없는 USB 에 기록' ($LASTEXITCODE -eq 0 -and (Get-HashOf ([byte[]]$d[0..($image.Length - 1)])) -eq (Get-HashOf $image)) (Get-Content "$work\flash.log" -Encoding UTF8 -Raw)
+
     Expect-NoWrite '같은 모델·용량의 다른 USB' { $global:t_disks = @(New-Disk 3 'SER2') }
     Expect-NoWrite '고유 ID 만 같은 다른 USB' { $global:t_disks = @(New-Disk 3 'SER2' 'USBSTOR\EXAMPLE&SER1') }
     Expect-NoWrite '같은 ID 의 디스크 두 개' { $global:t_disks = @((New-Disk 3 'SER1'), (New-Disk 4 'SER1')) }
@@ -109,6 +120,10 @@ try {
     Expect-NoWrite '여는 순간 번호가 다른 디스크로 바뀜' { $other = Add-OtherDisk; [Raw]::BeforeOpen = { [Raw]::Files[3] = $other }.GetNewClosure() }
     Expect-NoWrite '볼륨 잠금 중 디스크 교체' { [void](Add-OtherDisk); [Raw]::BeforeLock = { $global:t_disks = @($global:t_other) } }
     Expect-NoWrite '볼륨 잠금 중 핸들이 가리키는 장치 변경' { [Raw]::BeforeLock = { [Raw]::Ids["$work\disk-3-SER1.bin"] = "7|$size|SER2" } }
+    Expect-NoWrite '4Kn 대상에 512B GPT 기록 금지' { $global:t_disks[0].LogicalSectorSize = 4096 }
+    foreach ($q in 'drive', 'partition', 'volume') {
+        Expect-NoWrite "대상 확인 실패 $q" { $global:t_query = $q }
+    }
     Expect-NoWrite '시스템 디스크' { $global:t_disks[0].IsSystem = $true }
     Expect-NoWrite '부팅 디스크' { $global:t_disks[0].IsBoot = $true }
     Expect-NoWrite 'Windows 또는 이미지 파일이 있는 디스크' { $global:t_windowsDisk = 3 }
