@@ -117,6 +117,7 @@ struct bq25710 {
 	u16 adc_vbus;
 	u16 adc_iin;
 	bool online;
+	bool iin_dpm_valid;
 	bool limit_hold;		/* stopped by charge_limit, waiting for hysteresis */
 	char reason[64];		/* last decision, for logging changes only */
 };
@@ -274,7 +275,7 @@ static void bq_work(struct work_struct *w)
 
 	bq_read(bq, BQ25710_CHARGE_CURRENT, &bq->ichg_reg);
 	bq_read(bq, BQ25710_MAX_CHARGE_VOLTAGE, &bq->vchg_reg);
-	bq_read(bq, BQ25710_IIN_DPM, &bq->iin_dpm);
+	bq->iin_dpm_valid = !bq_read(bq, BQ25710_IIN_DPM, &bq->iin_dpm);
 	/* ADC 변환(~0.1 s) 뒤에 상태를 읽어야 방금 쓴 설정으로 들어간 충전 상태가 보임 */
 	bq_adc_sample(bq);
 	bq_read(bq, BQ25710_CHARGER_STATUS, &bq->status);
@@ -346,8 +347,12 @@ static int bq_get_property(struct power_supply *psy, enum power_supply_property 
 	case POWER_SUPPLY_PROP_CURRENT_NOW:	/* adapter input current, µA */
 		val->intval = (bq->adc_iin >> 8) * 50 * 1000;
 		break;
-	case POWER_SUPPLY_PROP_INPUT_CURRENT_LIMIT:	/* limit in effect, µA */
-		val->intval = ((bq->iin_dpm >> 8) & 0x7f) * 50 * 1000;
+	case POWER_SUPPLY_PROP_INPUT_CURRENT_LIMIT:	/* limit in effect, µA (SLUSD20B: code 0 = 50 mA) */
+		if (!bq->iin_dpm_valid) {
+			ret = -ENODATA;
+			break;
+		}
+		val->intval = max_t(unsigned int, (bq->iin_dpm >> 8) & 0x7f, 1U) * 50 * 1000;
 		break;
 	case POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT:
 		val->intval = (bq->ichg_reg & 0x1fc0) * 1000;

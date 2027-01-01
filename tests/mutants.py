@@ -14,6 +14,7 @@ FLASH = LB + 'laptop-flash-and-boot.ps1.example'
 GRUB, SYNC, HOLD = LB + 'files/grub-pair.cfg', LB + 'files/gbgo-sync-esp.example', LB + 'files/gbgo-kernel-hold'
 PS = 'drivers/ps8743/ps8743_mux.c'
 LTE = LB + 'files/gbgo-lte-status'
+BT = LB + 'files/gbgo-bt-addr'
 BQ, S2, PLOG = 'drivers/bq25710/bq25710_charger.c', 'drivers/s2mm005/s2mm005_pd.c', LB + 'files/gbgo-powerlog'
 
 # 이름, 파일, 원래 코드, 결함, 시험 묶음, 출력에 있어야 할 말(다른 이유로 실패한 것을 걸러낸다)
@@ -110,7 +111,12 @@ MUTANTS = [
     ('preload 설치 원본 비교 누락', 'scripts/verify-rootfs.sh', ' && cmp "$2" "$3"', '', 'build', 'test_preload_set'),
     ('preload 설치 잘못된 enable 링크 허용', 'scripts/verify-rootfs.sh', '[ "$(readlink "$R/etc/systemd/system/multi-user.target.wants/gbgo-preload.service")" = /etc/systemd/system/gbgo-preload.service ]', 'enabled "$R" gbgo-preload', 'build', 'test_preload_set'),
     ('preload 설치 기존 루트 단계 생략', LB + '28-xfce.sh.example', 'install_preload "$R"', ':', 'build', 'test_install'),
-    ('fcitx5 초기 프로필이 기존 사용자 설정을 덮어씀', LB + 'files/fcitx5/65gbgo-fcitx5-profile', '  [ ! -e "$fc/profile" ] && [ ! -L "$fc/profile" ] || exit 0\n  mkdir -p "$fc" && cp -rn -- "$src/." "$fc/"', '  mkdir -p "$fc" && cp -rf -- "$src/." "$fc/"', 'userspace', 'test_fcitx5_profile_init'),
+    ('preload 설치 우선순위를 잘못된 섹션에 배치', LB + 'files/gbgo-preload.service', '[Service]\nType=oneshot\nNice=10', 'Nice=10\n[Service]\nType=oneshot', 'build', 'test_preload_set'),
+    ('fcitx5 초기 프로필에 한글 순번 누락', LB + 'files/fcitx5/profile', 'Items/1', 'Items/2', 'build', 'test_fcitx5_profile'),
+    ('fcitx5 한영 키 설정 설치 누락', LB + 'build-lib.sh', '644 config usr/local/share/gbgo/fcitx5/config\n', '', 'build', 'test_fcitx5_profile'),
+    ('fcitx5 훅이 한영 키 설정을 만들지 않음', LB + 'files/fcitx5/65gbgo-fcitx5-profile', '  for name in config profile; do\n    [ ! -e', '  for name in profile; do\n    [ ! -e', 'userspace', 'test_fcitx5_profile_init'),
+    ('fcitx5 훅이 동시 로그인 설정을 덮어씀', LB + 'files/fcitx5/65gbgo-fcitx5-profile', 'ln -T --', 'ln -fT --', 'userspace', 'test_fcitx5_profile_init'),
+    ('fcitx5 훅이 쓰기 실패 뒤 부분 파일 게시', LB + 'files/fcitx5/65gbgo-fcitx5-profile', '> "$tmp" && ln', '> "$tmp"; ln', 'userspace', 'test_fcitx5_profile_init'),
     ('fcitx5 훅 실패가 Xsession 로그인을 중단', LB + 'files/fcitx5/65gbgo-fcitx5-profile', ') || true', ')', 'userspace', 'test_fcitx5_profile_init'),
     ('fcitx5 초기 프로필 원본 비교 누락', 'scripts/verify-rootfs.sh', ' && cmp -- "$2" "$3"', '', 'build', 'test_fcitx5_profile'),
     ('fcitx5 초기 프로필 기존 루트 단계 생략', LB + '28-xfce.sh.example', 'install_fcitx5_profile "$R"', ':', 'build', 'test_install'),
@@ -125,6 +131,11 @@ MUTANTS = [
     ('워치독 되읽기 대조 생략', BQ, 'return dev_err_probe(dev, -EIO, "watchdog not set to 175 s\\n");', 'return 0;', 'drivers', 'bq25710_test stuck'),
     ('워치독 실패 뒤 충전을 멈추지 않음', BQ, 'if (bq_stop(bq))\n			dev_err', 'if (0)\n			dev_err', 'drivers', 'bq25710_test read'),
     ('워치독·중단 모두 실패 시 경고 생략', BQ, 'if (bq_stop(bq))\n			dev_err(dev, "cannot stop charging, unplug the adapter\\n");', 'bq_stop(bq);', 'drivers', 'bq25710_test stop-fails'),
+    ('IIN_DPM 코드 0을 0 mA로 보고', BQ, 'max_t(unsigned int, (bq->iin_dpm >> 8) & 0x7f, 1U)', '((bq->iin_dpm >> 8) & 0x7f)', 'drivers', 'bq25710_test iin-dpm'),
+    ('IIN_DPM 읽기 실패에도 제한값을 반환', BQ, 'if (!bq->iin_dpm_valid) {', 'if (0) {', 'drivers', 'bq25710_test iin-dpm'),
+    ('BT 주소에 로컬·유니캐스트 비트 강제 생략', BT, 'b0=$(( (0x${hex%${hex#??}} & 0xfc) | 0x02 ))', 'b0=$(( 0x${hex%${hex#??}} ))', 'userspace', 'test_derive_local_unicast_and_deterministic'),
+    ('BT btmgmt 표준입력 개행 전달 생략', BT, "printf '\\n' | timeout 5 btmgmt", 'timeout 5 btmgmt', 'userspace', 'test_apply_unconfigured_adapter_and_hide_mac'),
+    ('BT 이미 설정된 주소를 덮어씀', BT, 'if [ "$cur" != "00:00:00:00:00:00" ]; then', 'if false; then', 'userspace', 'test_preserve_existing_public_address'),
     ('remove 에서 IRQ 해제 생략', S2, '		devm_free_irq(&client->dev, client->irq, chip);\n', '		;\n', 'drivers', 's2mm005_test irq'),
     ('잠금을 잡은 채 IRQ 해제', S2, '		devm_free_irq(&client->dev, client->irq, chip);\n', '		{ mutex_lock(&chip->lock); devm_free_irq(&client->dev, client->irq, chip); mutex_unlock(&chip->lock); }\n', 'drivers', 's2mm005_test irq'),
     ('remove 에서 작업 취소 생략', S2, '	cancel_delayed_work_sync(&chip->work);\n', '', 'drivers', 's2mm005_test poll'),

@@ -34,7 +34,7 @@ class Drivers(unittest.TestCase):
 
     def test_bq25710_watchdog(self):
         exe = build('bq25710_test', 'bq25710/bq25710_charger.c')
-        for c in ('already', 'set', 'read', 'write', 'verify', 'stuck', 'stop-fails', 'other-chip'):
+        for c in ('already', 'set', 'read', 'write', 'verify', 'stuck', 'stop-fails', 'other-chip', 'iin-dpm'):
             with self.subTest(f'bq25710_test {c}'):
                 out = self.run_case(exe, 'bq25710_test', c)
                 if c == 'stop-fails':

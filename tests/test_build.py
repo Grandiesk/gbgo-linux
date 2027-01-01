@@ -1,5 +1,5 @@
 """이미지 빌드 단계: 잔류 마운트와 실패 전달."""
-import hashlib, shlex, subprocess, unittest
+import configparser, hashlib, shlex, subprocess, unittest
 from pathlib import Path
 import hostns
 from hostns import B, KV1, KV2, MOCK, R, SRC, make_rootfs, mount_tmpfs, mounts, run
@@ -14,6 +14,7 @@ SEAT = 'etc/lightdm/lightdm.conf.d/90-gbgo-xfce.conf'
 PRELOAD_UNIT = 'etc/systemd/system/gbgo-preload.service'
 PRELOAD_LINK = 'etc/systemd/system/multi-user.target.wants/gbgo-preload.service'
 FCITX_PROFILE = 'usr/local/share/gbgo/fcitx5/profile'
+FCITX_CONFIG = 'usr/local/share/gbgo/fcitx5/config'
 FCITX_HOOK = 'etc/X11/Xsession.d/65gbgo-fcitx5-profile'
 LID = 'etc/systemd/logind.conf.d/gbgo-lid.conf'
 LID_POLICY = ('[Login]\nHandleLidSwitch=suspend\nHandleLidSwitchExternalPower=suspend\n'
@@ -25,6 +26,13 @@ def cui_target(root):
     unit.parent.mkdir(parents=True, exist_ok=True)
     unit.write_text('[Unit]\nDescription=Multi-User System\n')
     (root / 'etc/systemd/system').mkdir(parents=True, exist_ok=True)
+
+
+def ini_sections(path):
+    ini = configparser.ConfigParser(interpolation=None, delimiters=('=',))
+    ini.optionxform = str
+    ini.read_string(path.read_text())
+    return {section: dict(ini[section]) for section in ini.sections()}
 
 
 def keep_checks(*names):
@@ -975,12 +983,14 @@ class Verify(Base):
                 f.unlink()
                 self.assertFails(run(verify))
                 self.assertOk(run(install))
-        unit = (R / PRELOAD_UNIT).read_text().splitlines()
+        unit = ini_sections(R / PRELOAD_UNIT)
         # 실기에서 쓰는 유닛과 같아야 한다. 실행 순서, 낮은 우선순위, 완료 뒤 상태 유지를 본다.
-        for line in ('After=local-fs.target', 'Type=oneshot', 'RemainAfterExit=yes', 'Nice=10',
-                     'IOSchedulingClass=best-effort', 'IOSchedulingPriority=6',
-                     'ExecStart=/usr/local/sbin/gbgo-preload', 'WantedBy=multi-user.target'):
-            self.assertIn(line, unit)
+        self.assertEqual(unit['Unit']['After'], 'local-fs.target')
+        self.assertEqual(unit['Service'], {
+            'Type': 'oneshot', 'RemainAfterExit': 'yes', 'Nice': '10',
+            'IOSchedulingClass': 'best-effort', 'IOSchedulingPriority': '6',
+            'ExecStart': '/usr/local/sbin/gbgo-preload'})
+        self.assertEqual(unit['Install'], {'WantedBy': 'multi-user.target'})
         link = R / PRELOAD_LINK
         link.unlink()
         self.assertFails(run(verify))
@@ -1008,10 +1018,11 @@ class Verify(Base):
         hook_name = Path(FCITX_HOOK).name
         self.assertNotIn('.', hook_name)
         self.assertLess(hook_name, '70im-config_launch')
-        files = {FCITX_PROFILE: 'profile', FCITX_HOOK: '65gbgo-fcitx5-profile'}
+        files = {FCITX_PROFILE: 'profile', FCITX_CONFIG: 'config', FCITX_HOOK: '65gbgo-fcitx5-profile'}
         for dst, src in files.items():
             with self.subTest(dst=dst):
                 f = R / dst
+                self.assertTrue(f.is_file())
                 self.assertEqual((f.stat().st_uid, f.stat().st_gid, f.stat().st_mode & 0o777), (0, 0, 0o644))
                 text = (LB / 'files/fcitx5' / src).read_text()
                 self.assertEqual(f.read_text(), text)
@@ -1023,10 +1034,14 @@ class Verify(Base):
                 f.unlink()
                 self.assertFails(run(verify))
                 self.assertOk(run(install))
-        prof_lines = (R / FCITX_PROFILE).read_text().splitlines()
-        for line in ('[Groups/0]', 'Name=Default', 'Default Layout=us', 'DefaultIM=hangul',
-                     'Name=keyboard-us', 'Name=hangul', '[GroupOrder]', '0=Default'):
-            self.assertIn(line, prof_lines)
+        self.assertEqual(ini_sections(R / FCITX_PROFILE), {
+            'Groups/0': {'Name': 'Default', 'Default Layout': 'us', 'DefaultIM': 'hangul'},
+            'Groups/0/Items/0': {'Name': 'keyboard-us', 'Layout': ''},
+            'Groups/0/Items/1': {'Name': 'hangul', 'Layout': ''},
+            'GroupOrder': {'0': 'Default'}})
+        # us 배열에서 한영 키는 Alt_R 로 들어올 수 있다. fcitx5 기본 전환 키에는 없다.
+        self.assertEqual(ini_sections(R / FCITX_CONFIG)['Hotkey/TriggerKeys'], {
+            '0': 'Hangul', '1': 'Alt_R', '2': 'Shift+space', '3': 'Control+space'})
         outside = MOCK / 'outside-fcitx5'
         for dst in files:
             target = R / dst

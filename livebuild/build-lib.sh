@@ -62,6 +62,7 @@ fcitx5_files() (
     "$1" "$mode" "/opt/gbgo-remote/livebuild/files/fcitx5/$src" "$2/$dst" || return 1
   done <<'EOF'
 644 profile usr/local/share/gbgo/fcitx5/profile
+644 config usr/local/share/gbgo/fcitx5/config
 644 65gbgo-fcitx5-profile etc/X11/Xsession.d/65gbgo-fcitx5-profile
 EOF
 )

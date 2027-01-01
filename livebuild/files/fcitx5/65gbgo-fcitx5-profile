@@ -1,16 +1,32 @@
 # Xsession.d 에서 source 된다(70im-config_launch 이전). fcitx5 실행과 IM 환경 변수는 im-config 에 맡긴다.
-# 기존 사용자 설정이 없을 때만 초기 한글 프로필을 복사하고, 실패해도 로그인을 막지 않는다.
+# 사용자 profile 이 없을 때만 한영 키 설정(config)과 초기 한글 프로필을 만들고, 실패해도 로그인을 막지 않는다.
 (
   [ -x /usr/bin/fcitx5 ] || exit 0
-  [ -n "${HOME:-}" ] && [ -d "$HOME" ] && [ ! -L "$HOME" ] || exit 0
+  [ "$(id -u)" -gt 0 ] || exit 0
+  case "${HOME:-}" in /*) ;; *) exit 0 ;; esac
+  [ -d "$HOME" ] && [ ! -L "$HOME" ] || exit 0
   src=/usr/local/share/gbgo/fcitx5
-  [ -f "$src/profile" ] && [ ! -L "$src/profile" ] || exit 0
+  for name in config profile; do
+    [ -f "$src/$name" ] && [ ! -L "$src/$name" ] || exit 0
+  done
   case "${XDG_CONFIG_HOME:-}" in
     /*) cfg=$XDG_CONFIG_HOME ;;
     *) cfg=$HOME/.config ;;
   esac
-  fc=$cfg/fcitx5
-  [ ! -L "$cfg" ] && [ ! -L "$fc" ] || exit 0
+  # 끝에 /가 붙은 디렉터리 링크도 따라가지 않는다.
+  fc=$(realpath -ms -- "$cfg/fcitx5") || exit 0
+  [ "$(realpath -m -- "$cfg/fcitx5")" = "$fc" ] || exit 0
   [ ! -e "$fc/profile" ] && [ ! -L "$fc/profile" ] || exit 0
-  mkdir -p "$fc" && cp -rn -- "$src/." "$fc/"
+  # 완성된 파일만 게시한다. 이미 있거나 동시 로그인으로 생긴 파일은 덮어쓰지 않는다.
+  # profile 이 있으면 다음부터 건너뛰므로 마지막에 만든다.
+  umask 077
+  mkdir -p -- "$fc" || exit 1
+  tmp=
+  trap 'rm -f -- "$tmp"' EXIT
+  for name in config profile; do
+    [ ! -e "$fc/$name" ] && [ ! -L "$fc/$name" ] || continue
+    tmp=$(mktemp "$fc/.$name.XXXXXXXX") || exit 1
+    cat "$src/$name" > "$tmp" && ln -T -- "$tmp" "$fc/$name" 2>/dev/null || [ -e "$fc/$name" ] || exit 1
+    rm -f -- "$tmp"
+  done
 ) || true

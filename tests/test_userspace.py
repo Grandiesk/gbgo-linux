@@ -334,12 +334,15 @@ else echo "$*" >> "$log"; fi''')
                         self.assertEqual(p.out.count('\n'), 1)
 
     def test_fcitx5_profile_init(self):
+        self.mock('id', 'echo "${TEST_UID:-1000}"')
         src_dir = MOCK / 'fcitx5-src'
         src_dir.mkdir()
         profile_src = SRC / 'livebuild/files/fcitx5/profile'
         hook_src = SRC / 'livebuild/files/fcitx5/65gbgo-fcitx5-profile'
         expected = profile_src.read_text()
         (src_dir / 'profile').write_text(expected)
+        hotkeys = '[Hotkey/TriggerKeys]\n0=Hangul\n1=Alt_R\n'
+        (src_dir / 'config').write_text(hotkeys)
         fcitx_bin = MOCK / 'fcitx5-bin'
         write_exe(fcitx_bin, 'echo "fcitx5 $*" >> "$log"\n')
         hook = MOCK / '65gbgo-fcitx5-profile'
@@ -353,7 +356,7 @@ set -e
 printf '%s|%s|%s|%s|%s\\n' "${{XMODIFIERS:-}}" "${{GTK_IM_MODULE:-}}" "${{QT_IM_MODULE:-}}" "${{CLUTTER_IM_MODULE:-}}" "${{SDL_IM_MODULE:-}}"
 ''')
         # 1) 비어 있는 홈: 초기 한글 프로필 생성, IM 환경 변수 미오염, fcitx5 직접 실행 안 함
-        home = MOCK / 'home-fresh'
+        home = MOCK / 'home fresh [test]'
         home.mkdir()
         p = run(runner, env={'HOME': str(home), 'XDG_CONFIG_HOME': ''})
         self.assertEqual(p.returncode, 0, p.out)
@@ -361,12 +364,23 @@ printf '%s|%s|%s|%s|%s\\n' "${{XMODIFIERS:-}}" "${{GTK_IM_MODULE:-}}" "${{QT_IM_
         self.assertFalse(self.log.exists())
         prof = home / '.config/fcitx5/profile'
         self.assertEqual(prof.read_text(), expected)
+        # 한영 키 설정(config)도 함께 만들고, 게시한 두 파일은 서로 독립이어야 한다.
+        conf = home / '.config/fcitx5/config'
+        self.assertTrue(conf.is_file())
+        self.assertEqual(conf.read_text(), hotkeys)
+        for f in (prof, conf):
+            with self.subTest(case='private', file=f.name):
+                self.assertEqual((f.stat().st_mode & 0o777, f.stat().st_nlink), (0o600, 1))
         for token in ('[Groups/0]', 'DefaultIM=hangul', 'Name=keyboard-us', 'Name=hangul', '[GroupOrder]'):
             self.assertIn(token, expected)
         # 2) 이미 profile 이 있으면 덮어쓰지 않는다.
         prof.write_text('# user custom profile\n')
         self.assertEqual(run(runner, env={'HOME': str(home), 'XDG_CONFIG_HOME': ''}).returncode, 0)
         self.assertEqual(prof.read_text(), '# user custom profile\n')
+        # profile 이 있으면 이미 쓰던 설정이므로 지운 config 도 다시 만들지 않는다.
+        conf.unlink()
+        self.assertEqual(run(runner, env={'HOME': str(home), 'XDG_CONFIG_HOME': ''}).returncode, 0)
+        self.assertFalse(conf.exists())
         # 3) config 만 있고 profile 이 없으면 config 는 보존하고 profile 만 만든다.
         prof.unlink()
         cfg = home / '.config/fcitx5/config'
@@ -376,7 +390,7 @@ printf '%s|%s|%s|%s|%s\\n' "${{XMODIFIERS:-}}" "${{GTK_IM_MODULE:-}}" "${{QT_IM_
         self.assertEqual(cfg.read_text(), '# user hotkeys\n')
         # 4) 절대 경로 XDG_CONFIG_HOME 을 따른다.
         home_xdg = MOCK / 'home-xdg'
-        xdg = MOCK / 'xdg-cfg'
+        xdg = MOCK / 'xdg cfg *'
         home_xdg.mkdir()
         xdg.mkdir()
         self.assertEqual(run(runner, env={'HOME': str(home_xdg), 'XDG_CONFIG_HOME': str(xdg)}).returncode, 0)
@@ -389,6 +403,41 @@ printf '%s|%s|%s|%s|%s\\n' "${{XMODIFIERS:-}}" "${{GTK_IM_MODULE:-}}" "${{QT_IM_
         (home_sym / '.config/fcitx5/profile').symlink_to(outside)
         self.assertEqual(run(runner, env={'HOME': str(home_sym), 'XDG_CONFIG_HOME': ''}).returncode, 0)
         self.assertFalse(outside.exists())
+        # root 또는 상대 HOME으로는 사용자 설정을 만들지 않는다.
+        for name, uid in [('admin', '0'), ('relative', '1000')]:
+            dest = MOCK / name
+            dest.mkdir()
+            value = str(dest) if uid == '0' else str(dest.relative_to('/tmp'))
+            self.assertEqual(run(runner, env={'HOME': value, 'TEST_UID': uid}).returncode, 0)
+            with self.subTest(case=name):
+                self.assertFalse((dest / '.config').exists())
+        linked = MOCK / 'linked config'
+        linked.symlink_to(home_xdg, target_is_directory=True)
+        self.assertEqual(run(runner, env={'HOME': str(home), 'XDG_CONFIG_HOME': str(linked) + '/'}).returncode, 0)
+        self.assertFalse((home_xdg / 'fcitx5').exists())
+        # 원본에 다른 파일이 있어도 config 와 profile 만 설치한다. 상대 XDG는 무시한다.
+        (src_dir / 'other').write_text('extra')
+        fresh = MOCK / 'fresh'
+        fresh.mkdir()
+        dest = fresh / '.config/fcitx5'
+        env = {'HOME': str(fresh), 'XDG_CONFIG_HOME': 'relative'}
+        self.assertEqual(run(runner, env=env).returncode, 0)
+        both = [dest / 'config', dest / 'profile']
+        self.assertEqual(sorted(dest.iterdir()), both)
+        # 파일을 게시하기 직전 다른 세션이 먼저 작성했다면 그 내용을 유지한다.
+        for f in both:
+            f.unlink()
+        self.mock('ln', 'echo winner > "$4"; exec /usr/bin/ln "$@"')
+        self.assertEqual(run(runner, env=env).returncode, 0)
+        self.assertEqual([f.read_text() for f in both], ['winner\n'] * 2)
+        self.assertEqual(sorted(dest.iterdir()), both)
+        (MOCK / 'ln').unlink()
+        for f in both:
+            f.unlink()
+        self.mock('cat', 'echo partial; exit 1')
+        self.assertEqual(run(runner, env=env).returncode, 0)
+        self.assertEqual(list(dest.iterdir()), [])
+        (MOCK / 'cat').unlink()
         # 6) .config 생성이 실패해도 set -e Xsession 로그인을 중단하지 않는다.
         home_bad = MOCK / 'home-bad'
         home_bad.mkdir()
@@ -597,6 +646,98 @@ class LteStatus(Scripts):
         self.assertEqual(self.status('reset').returncode, 64)
         self.assertEqual(self.status('--help', 'x').returncode, 64)
         self.assertFalse(self.log.exists())
+
+
+class BtAddr(Scripts):
+    MID = '0123456789abcdef0123456789abcdef'
+
+    def setUp(self):
+        super().setUp()
+        self.f = SRC / 'livebuild/files/gbgo-bt-addr'
+        self.mid = MOCK / 'machine-id'
+        self.mid.write_text(self.MID + '\n')
+        self.sysfs = MOCK / 'bt'
+        (self.sysfs / 'hci0').mkdir(parents=True)
+        self.env = {'GBGO_MACHINE_ID': str(self.mid), 'GBGO_BT_SYSFS': str(self.sysfs)}
+
+    def mock_btmgmt(self, cur_addr='00:00:00:00:00:00', fail_cmd=''):
+        self.mock('btmgmt', f'''IFS= read -r line || {{ echo "NO_STDIN" >> "$log"; exit 99; }}
+echo "btmgmt $*" >> "$log"
+[ "$3" != "{fail_cmd}" ] || exit 1
+case "$3" in
+  info) printf 'hci0:\\tPrimary controller\\n\\taddr {cur_addr} version 10\\n' ;;
+  power|public-addr) exit 0 ;;
+  *) exit 98 ;;
+esac''')
+
+    def test_derive_local_unicast_and_deterministic(self):
+        import hashlib, re
+        p1 = run(self.f, '--print-addr', env=self.env)
+        self.assertEqual(p1.returncode, 0, p1.out)
+        addr = p1.out.strip()
+        self.assertRegex(addr, r'^[0-9A-F]{2}(:[0-9A-F]{2}){5}$')
+        first_octet = int(addr.split(':')[0], 16)
+        self.assertEqual(first_octet & 0x03, 0x02, f'not IEEE 802 local unicast: {addr}')
+        # SHA-256 도메인 분리 해시와 일치하고 machine-id 앞바이트를 그대로 쓰지 않는다.
+        digest = hashlib.sha256(f'gbgo-bt-addr\n{self.MID}\n'.encode()).digest()
+        want = ':'.join([f'{(digest[0] & 0xfc) | 0x02:02X}'] + [f'{b:02X}' for b in digest[1:6]])
+        self.assertEqual(addr, want)
+        self.assertFalse(addr.replace(':', '').startswith('022345'))
+        # 대문자 machine-id 도 같은 주소를 만든다.
+        self.mid.write_text(self.MID.upper() + '\n')
+        p2 = run(self.f, '--print-addr', env=self.env)
+        self.assertEqual((p2.returncode, p2.out.strip()), (0, addr))
+
+    def test_invalid_machine_id_rejected(self):
+        for bad in ('', 'uninitialized\n', '0' * 32 + '\n', 'z' * 32 + '\n', 'abcd1234\n'):
+            with self.subTest(bad=bad):
+                self.mid.write_text(bad)
+                p = run(self.f, '--print-addr', env=self.env)
+                self.assertEqual(p.returncode, 1, p.out)
+        self.mid.unlink()
+        self.assertEqual(run(self.f, '--print-addr', env=self.env).returncode, 1)
+
+    def test_apply_unconfigured_adapter_and_hide_mac(self):
+        addr = run(self.f, '--print-addr', env=self.env).out.strip()
+        self.mock_btmgmt('00:00:00:00:00:00')
+        p = run(self.f, env=self.env)
+        self.assertEqual((p.returncode, p.out), (0, ''))
+        self.assertNotIn(addr, p.out)
+        self.assertEqual(self.log.read_text().splitlines(), [
+            'btmgmt --index 0 info',
+            'btmgmt --index 0 power off',
+            f'btmgmt --index 0 public-addr {addr}',
+            'btmgmt --index 0 power on',
+        ])
+
+    def test_preserve_existing_public_address(self):
+        self.mock_btmgmt('12:34:56:78:9A:BC')
+        p = run(self.f, env=self.env)
+        self.assertEqual((p.returncode, p.out), (0, ''))
+        self.assertEqual(self.log.read_text().splitlines(), ['btmgmt --index 0 info'])
+
+    def test_errors_wait_and_arguments(self):
+        self.assertEqual(run(self.f, '--help', env=self.env).returncode, 0)
+        for bad in (('--bad',), ('--index', 'abc'), ('--wait', '61'), ('--wait', '-1'), ('--help', 'x')):
+            with self.subTest(bad=bad):
+                self.assertEqual(run(self.f, *bad, env=self.env).returncode, 64)
+        for fail_cmd in ('info', 'power', 'public-addr'):
+            with self.subTest(fail_cmd=fail_cmd):
+                self.log.write_text('')
+                self.mock_btmgmt('00:00:00:00:00:00', fail_cmd=fail_cmd)
+                self.assertEqual(run(self.f, env=self.env).returncode, 1)
+        # 어댑터 대기 후 출현
+        (self.sysfs / 'hci0').rmdir()
+        self.mock('sleep', f'mkdir -p "{self.sysfs}/hci0"')
+        self.mock_btmgmt('12:34:56:78:9A:BC')
+        self.assertEqual(run(self.f, '--wait', '2', env=self.env).returncode, 0)
+        # 어댑터 없음
+        (self.sysfs / 'hci0').rmdir()
+        self.assertEqual(run(self.f, '--wait', '0', env=self.env).returncode, 1)
+        # 서비스 유닛 정적 확인
+        unit = (SRC / 'livebuild/files/gbgo-bt-addr.service').read_text(encoding='utf-8')
+        self.assertIn('Before=bluetooth.service', unit)
+        self.assertIn('ExecStart=/usr/local/sbin/gbgo-bt-addr --index 0 --wait 15', unit)
 
 
 if __name__ == '__main__':

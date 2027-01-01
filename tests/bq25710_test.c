@@ -24,11 +24,13 @@ struct power_supply_desc {
 	int (*get_property)(struct power_supply *, enum power_supply_property, union power_supply_propval *);
 };
 static struct power_supply charger, sbs;
+static const struct power_supply_desc *charger_desc;
 static int registered;
 static struct power_supply *devm_power_supply_register(struct device *d, const struct power_supply_desc *desc,
 						       const struct power_supply_config *cfg)
 {
-	(void)d; (void)desc;
+	(void)d;
+	charger_desc = desc;
 	charger.drvdata = cfg->drv_data;
 	registered++;
 	return &charger;
@@ -52,11 +54,13 @@ static int power_supply_get_property(struct power_supply *p, enum power_supply_p
 }
 
 static u16 regs[256];
-static int opt0_reads, writes, stop_writes, charge_writes, fail_opt0_read, fail_opt0_write, stuck, fail_stop;
+static int opt0_reads, writes, stop_writes, charge_writes, fail_opt0_read, fail_opt0_write, stuck, fail_stop, fail_iin_dpm;
 static int i2c_smbus_read_word_data(struct i2c_client *c, u8 reg)
 {
 	(void)c;
 	if (reg == 0x12 && ++opt0_reads == fail_opt0_read)
+		return -EREMOTEIO;
+	if (reg == 0x22 && fail_iin_dpm)
 		return -EREMOTEIO;
 	return regs[reg];
 }
@@ -100,6 +104,7 @@ int main(int argc, char **argv)
 	else if (!strcmp(t, "stuck")) stuck = 1, want = -EIO;
 	else if (!strcmp(t, "stop-fails")) fail_opt0_write = fail_stop = 1, want = -ETIMEDOUT;
 	else if (!strcmp(t, "other-chip")) regs[0xff] = 0, want = -ENODEV;
+	else if (!strcmp(t, "iin-dpm")) regs[0x12] = 0xe20e;
 	else return 2;
 
 	ret = the_driver->probe(&client);
@@ -115,6 +120,33 @@ int main(int argc, char **argv)
 		return 0;
 	}
 	assert(registered == 1 && schedules == 1 && regs[0x12] == 0xe20e);
+	if (!strcmp(t, "iin-dpm")) {
+		struct bq25710 *bq = i2c_get_clientdata(&client);
+		union power_supply_propval v = { .intval = -1 };
+		const struct { u16 reg; int want_ua; } cases[] = {
+			{ 0x0000,   50000 },	/* SLUSD20B: code 0 reads back as 50 mA */
+			{ 0x0100,   50000 },
+			{ 0x0a00,  500000 },
+			{ 0x4100, 3250000 },
+			{ 0x7f00, 6350000 },
+		};
+		size_t i;
+
+		assert(charger_desc->get_property(&charger, POWER_SUPPLY_PROP_INPUT_CURRENT_LIMIT, &v) == -ENODATA);
+		for (i = 0; i < ARRAY_SIZE(cases); i++) {
+			regs[0x22] = cases[i].reg;
+			bq_work(&bq->work.work);
+			v.intval = -1;
+			assert(charger_desc->get_property(&charger, POWER_SUPPLY_PROP_INPUT_CURRENT_LIMIT, &v) == 0);
+			assert(v.intval == cases[i].want_ua);
+		}
+		fail_iin_dpm = 1;
+		bq_work(&bq->work.work);
+		assert(charger_desc->get_property(&charger, POWER_SUPPLY_PROP_INPUT_CURRENT_LIMIT, &v) == -ENODATA);
+		the_driver->remove(&client);
+		assert(regs[0x14] == 0 && !work_pending);
+		return 0;
+	}
 	assert(writes == !strcmp(t, "set"));
 	/* 정상 경로: 충전을 요청하고, 해제하면 0 으로 끝난다. */
 	the_driver->remove(&client);

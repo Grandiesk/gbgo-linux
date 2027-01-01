@@ -56,9 +56,9 @@
 
 ## 5. 남은 위험 및 후속 확인 항목
 
-1. **비공개 빌드 단계 미통합**: 비공개 25·28단계에 공개 `gbgo-modload`, `install_audio`, `gbgo-lid.conf`, `gbgo-lte-status`, `gbgo-preload`/`gbgo-preload-wait`/`gbgo-preload.service` 설치와 28단계의 `install_fcitx5_profile`을 반영하기 전에는 기존 루트 재빌드 시 `verify-rootfs.sh`가 실패한다. (D22 갱신: 공개 10·28단계와 검사·시험은 구현했고, 비공개 반영과 실기 확인이 남았다.)
+1. **비공개 빌드 단계 미통합**: 비공개 25·28단계에 공개 `gbgo-modload`, `install_audio`, `gbgo-lid.conf`, `gbgo-lte-status`, `gbgo-preload`/`gbgo-preload-wait`/`gbgo-preload.service` 설치와 28단계의 `install_fcitx5_profile`을 반영하기 전에는 기존 루트 재빌드 시 `verify-rootfs.sh`가 실패한다. (D22 갱신: 공개 10·28단계와 검사·시험은 구현했고, 비공개 반영과 실기 확인이 남았다. D23 갱신: fcitx5 초기 설정은 `profile`·`config`·Xsession 훅 세 파일이고 실기 배포까지 확인했지만 비공개 반영은 남았다.)
 2. **실기 미검증 영역**:
    - **Phase 0**: 실제 USB 원시 기록·ESP 교체/복구·1회 부팅, 실제 저장소 기반 arm64 chroot 전체 빌드, 새 이미지 첫 부팅 SSH 호스트 키 생성·유지.
-   - **Phase 1~2**: 물리 밝기/Fn+F9/음량 키·Waybar 표시·재부팅 직후 preload 대기, CRD 실제 화면 조작·복귀, BQ25710 히스테리시스·워치독 만료, S2MM005/PS8743 양방향 연결·실제 인터럽트.
-   - **Phase 3**: 수동 `systemctl start lightdm` 로그인 화면 입력(evdev/libinput)·Xfce Xorg 가속·한영 전환(공개 초기 한글 프로필·Xsession 훅 구현, 실기 미확인), 공개 `gbgo-modload` 실기 배포 및 재부팅 후 `Master` 미부활·음량 유지·귀로 듣기·헤드폰 삽입/제거·Xfce 단축키 중복·브라우저 소리, `systemd-logind` 새 덮개 절전 정책 적용 및 수동/덮개 절전·복귀(도킹 포함).
+   - **Phase 1~2**: 물리 밝기/Fn+F9/음량 키·Waybar 표시·재부팅 직후 preload 대기, CRD 실제 화면 조작·복귀, BQ25710 히스테리시스·워치독 만료·수정 `IIN_DPM` 드라이버 배포·배터리 부팅 후 `IIN_HOST` 500 mA 고정 여부, S2MM005/PS8743 양방향 연결·실제 인터럽트.
+   - **Phase 3**: 수동 `systemctl start lightdm` 로그인 화면 입력(evdev/libinput)·Xfce Xorg 가속·한영 전환(공개 초기 설정 `profile`·`config`·Xsession 훅 구현·노트북 배포 완료, 첫 로그인 단일 자동 시작·실제 키 값·기존 설정 보존·`gbgo-desktop` 비회귀는 실기 미확인), 공개 `gbgo-modload` 실기 배포 및 재부팅 후 `Master` 미부활·음량 유지·귀로 듣기·헤드폰 삽입/제거·Xfce 단축키 중복·브라우저 소리, `systemd-logind` 새 덮개 절전 정책 적용 및 수동/덮개 절전·복귀(도킹 포함), `s2idle` 소모·`fw_devlink.sync_state=timeout deferred_probe_timeout=120` 1회 부팅 시험·패널 GPIO 2/72·USB-C PS8743B 포트 매핑·Venus V4L2 M2M 디코딩·Bluetooth `gbgo-bt-addr` 활성화·실기 검증.
    - **Phase 4**: 유효 USIM·APN 설정 뒤 LTE 데이터 연결 및 `gbgo-lte-status` 종료 코드 0(IP·경로·DNS)·Wi-Fi 끈 상태 통신·재연결·절전 복귀·재부팅·`DOG detects stalled initialization` 재발 대조.

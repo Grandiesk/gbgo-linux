@@ -19,6 +19,8 @@ typedef uint16_t u16;
 #define ARRAY_SIZE(a) (sizeof(a) / sizeof((a)[0]))
 #define min(a, b) ((a) < (b) ? (a) : (b))
 #define min_t(t, a, b) min((t)(a), (t)(b))
+#define max(a, b) ((a) > (b) ? (a) : (b))
+#define max_t(t, a, b) max((t)(a), (t)(b))
 #define clamp(v, lo, hi) ((v) < (lo) ? (lo) : (v) > (hi) ? (hi) : (v))
 #define container_of(p, t, m) ((t *)((char *)(p) - offsetof(t, m)))
 #define strscpy(d, s, n) snprintf(d, n, "%s", s)

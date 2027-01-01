@@ -1,0 +1,13 @@
+[Unit]
+Description=Configure WCN3991 Bluetooth public address from machine-id
+After=local-fs.target
+Before=bluetooth.service
+ConditionPathExists=/etc/machine-id
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/gbgo-bt-addr --index 0 --wait 15
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

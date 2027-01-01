@@ -44,8 +44,9 @@ for pair in '1 headphone' '0 speaker'; do
 done
 
 fcitx=livebuild/files/fcitx5
-for token in '\[Groups/0\]' '^DefaultIM=hangul$' '^Name=keyboard-us$' '^Name=hangul$' '\[GroupOrder\]'; do
-  grep -Eq "$token" "$fcitx/profile" || fail "fcitx5 profile $token"
+for token in '[Groups/0]' 'Default Layout=us' 'DefaultIM=hangul' '[Groups/0/Items/0]' 'Name=keyboard-us' \
+             '[Groups/0/Items/1]' 'Name=hangul' '[GroupOrder]' '0=Default'; do
+  grep -Fxq "$token" "$fcitx/profile" || fail "fcitx5 profile $token"
 done
 grep -Eq '^[[:space:]]*(export[[:space:]]+)?(XMODIFIERS|GTK_IM_MODULE|QT_IM_MODULE|CLUTTER_IM_MODULE|SDL_IM_MODULE)=' "$fcitx/65gbgo-fcitx5-profile" && fail "fcitx5 hook sets IM env"
 
