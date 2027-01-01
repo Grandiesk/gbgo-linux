@@ -50,7 +50,22 @@ GBGO에서 다른 PC나 기기를 제어하는 용도로만 원격 접속을 지
 
 ## Phase 3 — 일반 사용자용 로컬 데스크톱
 
-LightDM으로 로그인해 Xfce를 사용하는 경량 데스크톱을 제공한다. 원격 접속 없이 로컬에서 그래픽 가속, 오디오 출력 전환, 한글 입력, 절전과 복귀를 확인한다.
+Debian 13 arm64에서 LightDM과 Xfce 4.20의 **Xorg 세션**을 먼저 시험한다. 기존 labwc/Wayland와 분리한다. **기본 부팅 방식은 소유자 결정 대기**이며 현재 CUI는 그대로 둔다.
+
+| 선택 | 시작과 종료 | 주의점 |
+| --- | --- | --- |
+| A. CUI 기본 | 기본 타깃을 `multi-user.target`으로 명시하고 필요할 때 관리자가 `systemctl start lightdm`을 실행한다. 로그아웃은 로그인 화면으로 돌아가므로 다른 VT에서 `systemctl stop lightdm`으로 CUI에 복귀한다. | 평소 `crd`·`desktop` 경로를 유지한다. labwc를 먼저 종료하고 같은 계정으로 그래픽 세션을 겹쳐 열지 않는다. |
+| B. 그래픽 로그인 기본 | `graphical.target`과 `display-manager.service`가 LightDM을 시작하도록 한다. 로그아웃 후 로그인 화면을 유지한다. | 로그인 전부터 화면과 메모리를 사용한다. 별도 VT 로그인과 `multi-user.target` 복구를 먼저 확인하고 기존 CUI 명령은 LightDM을 멈춘 뒤 시험한다. |
+
+패키지만 설치하면 B가 된다. Debian systemd의 기본 `default.target`은 `graphical.target`이고 `lightdm` 설치 스크립트가 `display-manager.service` 링크를 만들기 때문이다. A를 고르면 같은 설치 단계에서 `systemctl set-default multi-user.target`을 실행하고 `verify-rootfs.sh`로 링크를 확인한다.
+
+1. **패키지와 용량** — [10단계 예제](livebuild/10-rootfs.sh.example)에 선택 설치 묶음으로 `lightdm lightdm-gtk-greeter xfce4 xfce4-terminal xserver-xorg xserver-xorg-input-libinput xauth mate-polkit im-config fcitx5-frontend-gtk3 mesa-utils`를 제안한다. [보관 이미지](docs/gbgo-live-packages.tsv)에는 `chromium`, `fcitx5`·`fcitx5-hangul`, `fonts-noto-cjk`, `triggerhappy`가 있지만 공개 10단계 목록과 위 묶음의 필수 의존성에는 없으므로, 새 루트를 만들 때는 이 다섯 개도 묶음에 넣는다. Xwayland만으로는 Xorg 세션을 열 수 없다.
+   - Debian 13 **arm64** 색인(2027-01-01, `trixie`·`-updates`·`-security`·`-backports`)에 보관 목록 590개를 버전까지 모두 맞춰 `apt-get -s --no-install-recommends`로 계산하면 추가 79개, 패키지 약 25 MiB, 설치 약 111 MiB이고 기존 패키지의 제거·갱신은 없다. Qt5·Qt6 입력 모듈(`fcitx5-frontend-qt5`, `-qt6`) **포함 여부는 소유자 결정 대기**이며, 함께 넣으면 101개, 약 41 MiB, 설치 약 174 MiB다. 보관 이미지(5.35 GiB)에 설치량만 더하면 약 5.46~5.52 GiB다. 실제 루트 사용량과 이미지·압축본 크기는 설치한 뒤 잰다.
+   - 권장 패키지까지 받으면 287개, 설치 약 496 MiB로 늘고 `pulseaudio`, `light-locker`, `xserver-xorg-legacy`도 들어온다. apt는 기본으로 권장 패키지를 설치하므로 이미 만든 루트에 추가할 때는 `--no-install-recommends`를 반드시 붙인다.
+2. **설치와 로그인** — 공개 `livebuild/files/`에 LightDM 설정 조각과 Xfce 입력기·단축키 기본값을 두고, 28단계에서 설치·기본 타깃 선택을 반영한다(현재 28단계는 공개 저장소에 없으므로 공개용 예제부터 만든다). LightDM 로그인 화면에는 Xorg용 `xfce` 외에 `xfce-wayland`와 `labwc`도 나오므로 `user-session=xfce`를 기본값으로 지정한다. `xfce-wayland`는 labwc를 쓰고 `labwc`는 `gbgo-desktop`의 환경 설정을 거치지 않으므로 이번 시험에서 제외한다. `verify-rootfs.sh`와 모의 시험으로 선택한 타깃·세션 파일·필수 도구를 확인한다. 두 방식 모두 `gbgo` 계정의 암호 로그인, 로그아웃·재로그인과 재부팅 뒤 `~/.config/xfce4` 보존을 시험한다. SSH·getty 설정은 유지한다. 현재 부팅 인자는 `console=tty0`이므로 시리얼 복구를 전제하지 않는다.
+3. **세션과 입력** — `crd`·`desktop`은 `WAYLAND_DISPLAY`만 검사하므로 Xorg에서 실행하면 labwc가 Xfce 안의 창으로 중첩 실행될 수 있다(wlroots X11 백엔드, 실기 미확인). Xfce에서는 브라우저를 직접 열고 CUI 경로와 분리한다. `gbgo-desktop`의 초기 한글 프로필을 기존 설정이 없을 때만 적용한다. fcitx5 시작과 `GTK_IM_MODULE`·`QT_IM_MODULE`·`XMODIFIERS` 설정은 `im-config`의 Xsession 훅에만 맡긴다. 이 변수를 `/etc/environment` 등에서 미리 지정하면 훅이 건너뛰어 fcitx5가 시작되지 않고, 중복 시작을 피하려고 자동 시작 항목은 따로 만들지 않는다. 세션 안에서 세 값이 `fcitx`·`fcitx`·`@im=fcitx`인지와 GTK·Chromium 한영 전환을 확인한다. Qt 입력 모듈을 포함하면 Qt 앱의 한영 전환도 시험한다.
+4. **로컬 화면과 소리** — Adreno 618의 DRM/MSM과 Mesa Freedreno가 동작하는지 `glxinfo -B`로 확인하고 소프트웨어 렌더링 여부와 Chromium 가속을 따로 기록한다. 기존 ALSA `gbgo-audio-routes`는 스피커(TERT) 기본이고 `gbgo-volume`은 음량·음소거만 처리한다. 헤드폰(PRI) 수동 전환과 스피커 복귀부터 시험한다. `xfce4`가 필수로 설치하는 PulseAudio 패널 플러그인은 소리 서버가 없는 현재 구성에서 음량을 조절하지 못하므로 패널 기본값에서 뺀다. 음량 키는 triggerhappy만 처리한다. 현재 ALSA 설정에는 dmix가 없어 한 번에 한 프로그램만 소리를 낼 수 있다. **소리 서버 추가 여부는 소유자 결정 대기**이며, 추가하면 장치 점유, 플러그인의 음량 키 중복과 `gbgo-volume`의 `Master` 제어를 다시 설계한다.
+5. **전원과 복귀** — 우선 logind의 덮개 무시와 `gbgo-lid` 소등을 유지한다. `wlopm`은 Wayland용이므로 로그인 화면과 Xorg에서 `gbgo-lid`는 백라이트만 끈다. 이때 전력과 Xorg DPMS로 꺼진 화면의 복귀를 따로 본다. 선택 사항인 `xfce4-power-manager`를 넣으면 밝기 키 처리(`handle-brightness-keys`)를 꺼서 triggerhappy(F2/F3)와 겹치지 않게 하고, 덮개 동작도 `gbgo-lid`와 겹치지 않게 정한다. Fn+F9는 입력 이벤트가 없어 `gbgo-hidkeys`만 처리한다. 전원 연결·배터리에서 수동 절전 후 USB 루트, 화면·입력, 오디오, 네트워크, 충전과 `gbgo-powerlog`를 반복 확인한다. **덮개 닫기 시 절전 전환은 소유자 결정 대기**이며 변경 시 처리 주체를 하나로 정하고 도킹·잠금·깨우기와 기존 덮개 무시 검사를 함께 검토한다.
 
 ## Phase 4 — LTE
 
