@@ -904,6 +904,7 @@ class LteStatus(Scripts):
         self.assertEqual(save(), want)
         self.rcs = {'journalctl': 1, 'dmesg': 1}
         self.assertEqual(save(), want)
+        self.assertIn('정지 1회(80.3s->80.8s, 0.5s)', self.status('--saved').out)
         # 그 뒤의 새 오류는 마지막 시각에 반영하고 최초 기동은 유지한다.
         self.rcs = {}
         self.klog = [dog.format('9100.000000'), crash.format('9100.100000'), up.format('9101.000000')]
@@ -1144,6 +1145,229 @@ class LteStatus(Scripts):
         self.hist_dir.symlink_to(MOCK)
         self.assertEqual(self.status('--saved').returncode, 1)
         self.check(0, '저장 이력: 확정할 수 없음 (경로 오류)')
+
+    def test_saved_unsafe_directories(self):
+        self.mock('id', 'echo 0')
+        self.hist_dir.touch()
+        self.assertEqual(self.status('--saved').returncode, 1)
+        self.hist_dir.unlink()
+        self.assertEqual(self.status('--save').returncode, 0)
+        for path in (self.hist_dir, self.hist_dir.parent):
+            mode = path.stat().st_mode & 0o777
+            try:
+                path.chmod(0o777)
+                p = self.status('--saved')
+                self.assertEqual((p.returncode, p.out.strip()), (1, '저장 이력: 확정할 수 없음 (권한·소유자 오류)'))
+            finally:
+                path.chmod(mode)
+        self.mock('realpath', 'exit 1')
+        self.assertEqual(self.status('--saved').returncode, 1)
+
+    def test_saved_bounds_and_order(self):
+        self.mock('id', 'echo 0')
+        self.assertEqual(self.status('--save').returncode, 0)
+        hdr, row = self.hist_file.read_bytes().splitlines(keepends=True)
+        self.hist_file.write_bytes(b'')
+        self.assertEqual(self.status('--saved').returncode, 1)
+        self.hist_file.write_bytes(hdr)
+        self.assertEqual(self.status('--saved').out.strip(), '저장 이력: 없음')
+        self.hist_file.write_bytes(hdr + row + b'\n' * (65536 - len(hdr + row)))
+        p = self.status('--saved')
+        self.assertEqual(p.returncode, 0)
+        self.assertEqual(p.out.splitlines()[0], '저장 이력: 1부팅 (손상 줄 9999건 초과 제외)')
+        self.assertFalse(self.log.exists())
+        self.hist_file.write_bytes(self.hist_file.read_bytes() + b'\n')
+        self.assertEqual(self.status('--saved').returncode, 1)
+        self.rcs = {'mmcli': 1}
+        p = self.check(2, '저장 이력: 확정할 수 없음 (파일 크기 초과)')
+        self.assertLess(p.out.index('rmtfs 재시작:'), p.out.index('저장 이력:'))
+        self.assertLess(p.out.index('저장 이력:'), p.out.index('결과:'))
+        self.assertEqual(self.status('--save', '--saved').returncode, 64)
+
+    def test_saved_unique_and_whitelisted(self):
+        self.mock('id', 'echo 0')
+        self.assertEqual(self.status('--save').returncode, 0)
+        hdr, row = self.hist_file.read_text().splitlines()
+        # 같은 태그는 마지막 유효 행만 표시하고 손상된 필드는 요약에 복사하지 않는다.
+        newer = row.replace('30.5s', '40.5s')
+        self.hist_file.write_text(f'{hdr}\n{row}\n{newer}\n')
+        p = self.status('--saved')
+        self.assertEqual(len(p.out.splitlines()), 2)
+        self.assertIn('IPA 40.5s', p.out)
+        self.assertNotIn('IPA 30.5s', p.out)
+        for idx, value in ((0, 'b-aaa-bbbbb'), (1, '1-2-3T4:5Z'), (3, '1e2'), (4, 'unconfirmed'),
+                           (5, '1h70m1s'), (7, '12345.0s'), (9, '4d30h'), (10, SECRETS[-1]),
+                           (11, SECRETS[-2]), (12, '2.5')):
+            with self.subTest(column=idx):
+                fields = row.split('\t')
+                fields[idx] = value
+                self.hist_file.write_text(hdr + '\n' + '\t'.join(fields) + '\n')
+                p = self.status('--saved')
+                self.assertEqual((p.returncode, p.out.strip()), (0, '저장 이력: 유효한 기록 없음 (손상 줄 1건 제외)'))
+                self.assertEqual(self.status('--save').returncode, 1)
+
+    def test_saved_history_with_rotated_archive(self):
+        self.mock('id', 'echo 0')
+        # 1) 실제 --save 회전(HISTORY_MAX_ROWS=3): .1(3부팅) + 현재(1부팅) = 4부팅 시간순 합산
+        self.f.write_text(self.f.read_text().replace('HISTORY_MAX_ROWS=200', 'HISTORY_MAX_ROWS=3'))
+        tags = []
+        for n in ('1', '2', '3', '4'):
+            self.boot_id.write_text(f'{n*8}-{n*4}-4{n*3}-8{n*3}-{n*12}\n')
+            self.klog = [f'[   3{n}.000000] remoteproc remoteproc0: remote processor modem is now up']
+            self.assertEqual(self.status('--save').returncode, 0)
+            tags.append(self.hist_file.read_text().splitlines()[-1].split('\t')[0])
+        rot = Path(str(self.hist_file) + '.1')
+        self.assertTrue(rot.is_file())
+        self.assertEqual(len(rot.read_text().splitlines()), 4)
+        self.assertEqual(len(self.hist_file.read_text().splitlines()), 2)
+        p = self.status('--saved')
+        self.assertEqual(p.returncode, 0, p.out)
+        lines = p.out.splitlines()
+        self.assertEqual(lines[0], '저장 이력: 4부팅')
+        self.assertEqual([line.split()[1] for line in lines[1:]], tags)
+        p_def = self.check(0, '모뎀: connected', '저장 이력: 4부팅')
+        for t in tags:
+            self.assertIn(t, p_def.out)
+        # 2) 회전 경계를 넘어 총 6부팅(.1 3부팅 + 현재 3부팅) -> 최근 5부팅(2~6번째)만 시간순 출력
+        for n in ('5', '6'):
+            self.boot_id.write_text(f'{n*8}-{n*4}-4{n*3}-8{n*3}-{n*12}\n')
+            self.klog = [f'[   3{n}.000000] remoteproc remoteproc0: remote processor modem is now up']
+            self.assertEqual(self.status('--save').returncode, 0)
+            tags.append(self.hist_file.read_text().splitlines()[-1].split('\t')[0])
+        # 무관한 .2 파일은 읽지 않음(최대 2파일 .1+현재로 고정)
+        extra = Path(str(self.hist_file) + '.2')
+        extra.write_text(f'{self.hist_file.read_text().splitlines()[0]}\nb-9999-aaaa\t2027-01-01T00:00Z\trunning\t0\t-\t-\t-\t30.0s\t0\t30.5s\t31.7s\t32.1s\t0\n{SECRETS[0]}\n')
+        extra.chmod(0o600)
+        p = self.status('--saved')
+        self.assertEqual(p.returncode, 0, p.out)
+        lines = p.out.splitlines()
+        self.assertEqual(lines[0], '저장 이력: 6부팅 (최근 최대 5부팅)')
+        self.assertEqual([line.split()[1] for line in lines[1:]], tags[1:])
+        self.assertNotIn(tags[0], p.out)
+        self.assertNotIn('b-9999-aaaa', p.out)
+        extra.unlink()
+        # 3) 회전본(.1)만 있고 현재 파일이 없어도 .1 요약 표시
+        cur_text = self.hist_file.read_text()
+        self.hist_file.unlink()
+        p = self.status('--saved')
+        self.assertEqual(p.returncode, 0, p.out)
+        lines = p.out.splitlines()
+        self.assertEqual(lines[0], '저장 이력: 3부팅')
+        self.assertEqual([line.split()[1] for line in lines[1:]], tags[:3])
+        self.check(0, '모뎀: connected', '저장 이력: 3부팅')
+        # 4) 같은 boot_tag가 .1과 현재 파일에 모두 있으면 현재 파일 행이 이기고 중복 1건 제외
+        rot_lines = rot.read_text().splitlines()
+        cur_lines = cur_text.splitlines()
+        hdr = rot_lines[0]
+        dup_old = rot_lines[1]
+        dup_new = dup_old.replace('30.5s', '41.5s')
+        rot.write_text('\n'.join([hdr, dup_old, rot_lines[2]]) + '\n')
+        self.hist_file.write_text('\n'.join([hdr, dup_new, cur_lines[1]]) + '\n')
+        self.hist_file.chmod(0o600)
+        p = self.status('--saved')
+        self.assertEqual(p.returncode, 0, p.out)
+        lines = p.out.splitlines()
+        self.assertEqual(lines[0], '저장 이력: 3부팅 (손상 줄 1건 제외)')
+        self.assertEqual([line.split()[1] for line in lines[1:]], [tags[1], tags[0], tags[3]])
+        self.assertIn('IPA 41.5s', lines[2])
+        self.assertNotIn('IPA 30.5s', lines[2])
+        # 5) .1의 손상 줄 + 식별자/긴 숫자 은닉
+        leak = ' '.join(SECRETS)
+        rot.write_text('\n'.join([hdr, leak, f'bad-tag\t2027-01-01T12:00Z\trunning\t0\t-\t-\t-\t31.0s\t0\t30.5s\t31.7s\t32.1s\t{SECRETS[0]}', rot_lines[2]]) + '\n')
+        self.hist_file.write_text('\n'.join([hdr, cur_lines[1]]) + '\n')
+        p = self.status('--saved')
+        self.assertEqual(p.returncode, 0, p.out)
+        self.assertEqual(p.out.splitlines()[0], '저장 이력: 2부팅 (손상 줄 2건 제외)')
+        for s in SECRETS:
+            self.assertNotIn(s, p.out)
+        self.assertNotRegex(p.out, r'[0-9]{5}')
+
+    def test_saved_history_rotated_errors_and_permissions(self):
+        import os
+        self.mock('id', 'echo 0')
+        self.assertEqual(self.status('--save').returncode, 0)
+        hdr, row1 = self.hist_file.read_text().splitlines()
+        self.boot_id.write_text('22222222-2222-4222-8222-222222222222\n')
+        self.assertEqual(self.status('--save').returncode, 0)
+        row2 = self.hist_file.read_text().splitlines()[2]
+        rot = Path(str(self.hist_file) + '.1')
+        good_rot = f'{hdr}\n{row1}\n'.encode()
+        good_cur = f'{hdr}\n{row2}\n'.encode()
+        rot.write_bytes(good_rot)
+        rot.chmod(0o600)
+        self.hist_file.write_bytes(good_cur)
+        self.hist_file.chmod(0o600)
+        # 1) 비관리자 권한 거부(.1+현재 및 .1 단독 모두), 기본 종료 코드 0/1/2 불변
+        self.hist_dir.chmod(0o755)
+        self.mock('id', 'echo 1000')
+        self.assertEqual((self.status('--saved').returncode, self.status('--saved').out.strip()),
+                         (1, '저장 이력: 확정할 수 없음 (읽기 권한 없음)'))
+        self.check(0, '모뎀: connected', '저장 이력: 확정할 수 없음 (읽기 권한 없음)')
+        self.devices[1] = 'qrtr0:gsm:disconnected'
+        self.check(1, '저장 이력: 확정할 수 없음 (읽기 권한 없음)', '결과: LTE 데이터 연결 안 됨')
+        self.devices[1] = 'qrtr0:gsm:connected'
+        self.rcs = {'mmcli': 1}
+        self.check(2, '저장 이력: 확정할 수 없음 (읽기 권한 없음)')
+        self.rcs = {}
+        self.hist_file.unlink()
+        self.assertEqual((self.status('--saved').returncode, self.status('--saved').out.strip()),
+                         (1, '저장 이력: 확정할 수 없음 (읽기 권한 없음)'))
+        # 2) root: .1 비정상 권한·하드링크·심볼릭 링크·디렉터리·크기 초과·헤더 오류·0바이트 파일 거부
+        self.mock('id', 'echo 0')
+        self.hist_file.write_bytes(good_cur)
+        self.hist_file.chmod(0o600)
+        rot.chmod(0o644)
+        self.assertEqual((self.status('--saved').returncode, self.status('--saved').out.strip()),
+                         (1, '저장 이력: 확정할 수 없음 (회전본 권한·소유자 오류)'))
+        self.check(0, '모뎀: connected', '저장 이력: 확정할 수 없음 (회전본 권한·소유자 오류)')
+        rot.chmod(0o600)
+        hlink = self.hist_dir / 'hardlink'
+        os.link(rot, hlink)
+        try:
+            self.assertEqual((self.status('--saved').returncode, self.status('--saved').out.strip()),
+                             (1, '저장 이력: 확정할 수 없음 (회전본 권한·소유자 오류)'))
+        finally:
+            hlink.unlink()
+        outside = MOCK / 'outside-rot'
+        outside.write_bytes(good_rot)
+        outside.chmod(0o600)
+        rot.unlink()
+        rot.symlink_to(outside)
+        self.assertEqual((self.status('--saved').returncode, self.status('--saved').out.strip()),
+                         (1, '저장 이력: 확정할 수 없음 (회전본 경로 오류)'))
+        self.check(0, '모뎀: connected', '저장 이력: 확정할 수 없음 (회전본 경로 오류)')
+        rot.unlink()
+        rot.mkdir()
+        self.assertEqual((self.status('--saved').returncode, self.status('--saved').out.strip()),
+                         (1, '저장 이력: 확정할 수 없음 (회전본 파일 형식 오류)'))
+        rot.rmdir()
+        # 정확히 65536바이트 .1 은 허용, 65537바이트는 거부
+        rot.write_bytes(good_rot + b'\n' * (65536 - len(good_rot)))
+        rot.chmod(0o600)
+        p = self.status('--saved')
+        self.assertEqual(p.returncode, 0, p.out)
+        self.assertEqual(p.out.splitlines()[0], '저장 이력: 2부팅 (손상 줄 9999건 초과 제외)')
+        rot.write_bytes(rot.read_bytes() + b'\n')
+        self.assertEqual((self.status('--saved').returncode, self.status('--saved').out.strip()),
+                         (1, '저장 이력: 확정할 수 없음 (회전본 파일 크기 초과)'))
+        # .1 헤더 오류 및 0바이트 .1 거부(비밀값 미노출)
+        rot.write_text(f'bad-header {SECRETS[0]}\n{row1}\n')
+        p = self.status('--saved')
+        self.assertEqual((p.returncode, p.out.strip()), (1, '저장 이력: 확정할 수 없음 (헤더 형식 오류)'))
+        self.assertNotIn(SECRETS[0], p.out)
+        self.check(0, '모뎀: connected', '저장 이력: 확정할 수 없음 (헤더 형식 오류)')
+        rot.write_bytes(b'')
+        self.assertEqual((self.status('--saved').returncode, self.status('--saved').out.strip()),
+                         (1, '저장 이력: 확정할 수 없음 (헤더 형식 오류)'))
+        # 유효한 .1 + 헤더 오류/0바이트 현재 파일도 거부
+        rot.write_bytes(good_rot)
+        self.hist_file.write_text(f'bad-cur-header {SECRETS[1]}\n{row2}\n')
+        p = self.status('--saved')
+        self.assertEqual((p.returncode, p.out.strip()), (1, '저장 이력: 확정할 수 없음 (헤더 형식 오류)'))
+        self.assertNotIn(SECRETS[1], p.out)
+        self.hist_file.write_bytes(b'')
+        self.assertEqual((self.status('--saved').returncode, self.status('--saved').out.strip()),
+                         (1, '저장 이력: 확정할 수 없음 (헤더 형식 오류)'))
 
 
 class BtAddr(Scripts):

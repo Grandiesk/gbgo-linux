@@ -335,20 +335,7 @@ write_history() {
     [ -f "$file" ] && [ "$(stat -c '%u:%g:%a:%h' "$file")" = 0:0:600:1 ] || return 1
     [ "$(stat -c %s "$file")" -le "$HISTORY_MAX_BYTES" ] || return 1
     # 손상되거나 다른 형식인 파일을 새 이력에 복사하거나 회전하지 않는다.
-    awk -F'\t' -v hdr="$HDR" -v max="$HISTORY_MAX_ROWS" '
-      NR == 1 { if ($0 != hdr) exit 1; next }
-      NF != 13 || NR > max + 1 || /[0-9][0-9][0-9][0-9][0-9]/ { exit 1 }
-      length($1) != 11 || $1 !~ /^b-[0-9a-f]+-[0-9a-f]+$/ { exit 1 }
-      $2 != "unknown" && $2 !~ /^[0-9]+-[0-9]+-[0-9]+T[0-9]+:[0-9]+Z$/ { exit 1 }
-      $3 !~ /^(running|offline|suspended|crashed|invalid|attached|detached|deleted|none|unknown)$/ { exit 1 }
-      { for (i = 4; i <= NF; i++) {
-          if ($i == "unknown") continue
-          if (i == 4 || i == 9 || i == 13) {
-            if ($i !~ /^([0-9]+|>9999)$/) exit 1
-          } else if ($i !~ /^(-|unconfirmed|[0-9]+\.[0-9]s|[0-9]+h[0-9]+m[0-9]+s|[0-9]+d[0-9]+h|>9999d)$/) exit 1
-      } }
-      END { if (!NR) exit 1 }
-    ' "$file" || return 1
+    history_rows validate "$file" || return 1
   done
 
   tmp= archive= backup=
@@ -410,41 +397,17 @@ save_history() (
   write_history 2>/dev/null || { echo "gbgo-lte-status: 이력 파일 저장 실패" >&2; return 1; }
 )
 
-if [ "$mode" = save ]; then
-  save_history
-  exit $?
-fi
-
-# 저장된 다중 부팅 이력 요약(읽기 전용, 원문·식별자·5자리 숫자 미출력, 기본 종료 코드 0/1/2 불변)
-saved_history() {
-  if [ -L "$HISTORY_DIR" ]; then
-    echo "저장 이력: 확정할 수 없음 (경로 오류)"
+check_saved_file() {
+  f=$1; pfx=$2
+  if [ -L "$f" ]; then
+    echo "저장 이력: 확정할 수 없음 (${pfx}경로 오류)"
     return 1
   fi
-  if [ -d "$HISTORY_DIR" ]; then
-    if command -v realpath >/dev/null 2>&1; then
-      [ "$(realpath -e "$HISTORY_DIR" 2>/dev/null)" = "$HISTORY_DIR" ] || {
-        echo "저장 이력: 확정할 수 없음 (경로 오류)"
-        return 1
-      }
-    fi
-    uid=$(id -u 2>/dev/null) || uid=1
-    dmode=$(stat -c '%u:%a' "$HISTORY_DIR" 2>/dev/null) || dmode=
-    if [ ! -x "$HISTORY_DIR" ] || { [ "$dmode" = 0:700 ] && [ "$uid" != 0 ]; }; then
-      echo "저장 이력: 확정할 수 없음 (읽기 권한 없음)"
-      return 1
-    fi
+  if [ ! -e "$f" ]; then
+    return 2
   fi
-  if [ -L "$HISTORY_FILE" ]; then
-    echo "저장 이력: 확정할 수 없음 (경로 오류)"
-    return 1
-  fi
-  if [ ! -e "$HISTORY_FILE" ]; then
-    echo "저장 이력: 없음"
-    return 0
-  fi
-  if [ ! -f "$HISTORY_FILE" ]; then
-    echo "저장 이력: 확정할 수 없음 (파일 형식 오류)"
+  if [ ! -f "$f" ]; then
+    echo "저장 이력: 확정할 수 없음 (${pfx}파일 형식 오류)"
     return 1
   fi
   command -v stat >/dev/null 2>&1 || {
@@ -452,21 +415,75 @@ saved_history() {
     return 1
   }
   uid=$(id -u 2>/dev/null) || uid=1
-  fstat=$(stat -c '%u:%g:%a:%h' "$HISTORY_FILE" 2>/dev/null) || fstat=
-  if [ ! -r "$HISTORY_FILE" ] || { [ "$fstat" = 0:0:600:1 ] && [ "$uid" != 0 ]; }; then
+  fstat=$(stat -c '%u:%g:%a:%h' "$f" 2>/dev/null) || fstat=
+  if [ ! -r "$f" ] || { [ "$fstat" = 0:0:600:1 ] && [ "$uid" != 0 ]; }; then
     echo "저장 이력: 확정할 수 없음 (읽기 권한 없음)"
     return 1
   fi
   if [ "$fstat" != 0:0:600:1 ]; then
-    echo "저장 이력: 확정할 수 없음 (권한·소유자 오류)"
+    echo "저장 이력: 확정할 수 없음 (${pfx}권한·소유자 오류)"
     return 1
   fi
-  sz=$(stat -c %s "$HISTORY_FILE" 2>/dev/null) || sz=
+  sz=$(stat -c %s "$f" 2>/dev/null) || sz=
   if ! number "$sz" || [ "$sz" -gt "$HISTORY_MAX_BYTES" ]; then
-    echo "저장 이력: 확정할 수 없음 (파일 크기 초과)"
+    echo "저장 이력: 확정할 수 없음 (${pfx}파일 크기 초과)"
     return 1
   fi
-  if ! awk -F'\t' -v hdr="$HISTORY_HDR" -v max_show="$HISTORY_SHOW_MAX" '
+  return 0
+}
+
+# 저장된 다중 부팅 이력 요약(읽기 전용, 회전본 .1→현재 파일 순으로 최대 2파일, 원문·식별자·5자리 숫자 미출력, 기본 종료 코드 0/1/2 불변)
+saved_history() {
+  if [ -L "$HISTORY_DIR" ] || { [ -e "$HISTORY_DIR" ] && [ ! -d "$HISTORY_DIR" ]; }; then
+    echo "저장 이력: 확정할 수 없음 (경로 오류)"
+    return 1
+  fi
+  if [ -d "$HISTORY_DIR" ]; then
+    [ "$(realpath -e "$HISTORY_DIR" 2>/dev/null)" = "$HISTORY_DIR" ] || {
+      echo "저장 이력: 확정할 수 없음 (경로 오류)"
+      return 1
+    }
+    uid=$(id -u 2>/dev/null) || uid=1
+    for dir in "${HISTORY_DIR%/*}" "$HISTORY_DIR"; do
+      dmode=$(stat -c '%u:%a' "$dir" 2>/dev/null) || dmode=
+      case "$dmode" in
+        0:7[0145][0145]) ;;
+        *) echo "저장 이력: 확정할 수 없음 (권한·소유자 오류)"; return 1 ;;
+      esac
+    done
+    if [ ! -x "$HISTORY_DIR" ] || { [ "$dmode" = 0:700 ] && [ "$uid" != 0 ]; }; then
+      echo "저장 이력: 확정할 수 없음 (읽기 권한 없음)"
+      return 1
+    fi
+  fi
+  set --
+  rc=0; check_saved_file "$HISTORY_FILE.1" "회전본 " || rc=$?
+  case "$rc" in
+    0) set -- "$@" "$HISTORY_FILE.1" ;;
+    2) ;;
+    *) return 1 ;;
+  esac
+  rc=0; check_saved_file "$HISTORY_FILE" "" || rc=$?
+  case "$rc" in
+    0) set -- "$@" "$HISTORY_FILE" ;;
+    2) ;;
+    *) return 1 ;;
+  esac
+  if [ "$#" -eq 0 ]; then
+    echo "저장 이력: 없음"
+    return 0
+  fi
+  if ! history_rows show "$@"; then
+    echo "저장 이력: 확정할 수 없음 (헤더 형식 오류)"
+    return 1
+  fi
+  return 0
+}
+
+# 저장은 손상 행이 하나라도 있으면 중단하고, 조회는 유효 행만 요약한다.
+history_rows() {
+  action=$1; shift
+  awk -F'\t' -v hdr="$HISTORY_HDR" -v action="$action" -v max="$HISTORY_MAX_ROWS" -v max_show="$HISTORY_SHOW_MAX" -v nfiles="$#" '
     function ok_rproc(v) {
       return (v == "running" || v == "offline" || v == "suspended" || v == "crashed" || \
               v == "invalid" || v == "attached" || v == "detached" || v == "deleted" || \
@@ -478,14 +495,14 @@ saved_history() {
     function ok_ts(v, allow_unconf) {
       if (v == "unknown" || v == "-") return 1
       if (allow_unconf && v == "unconfirmed") return 1
-      return (v ~ /^([0-9]+\.[0-9]s|[0-9]+h[0-9]+m[0-9]+s|[0-9]+d[0-9]+h|>9999d)$/)
+      return (v ~ /^([0-9]+\.[0-9]s|[0-9]+h[1-5]?[0-9]m[1-5]?[0-9]s|[0-9]+d([0-9]|1[0-9]|2[0-3])h|>9999d)$/)
     }
     function fmt_cnt_k(v) {
       return (v == ">9999" ? "9999회 초과" : v "회")
     }
-    NR == 1 {
+    FNR == 1 {
       if ($0 != hdr) { bad_hdr = 1; exit 2 }
-      got_hdr = 1
+      got_hdr++
       next
     }
     {
@@ -495,12 +512,19 @@ saved_history() {
       if (!ok_rproc($3)) { bad++; next }
       if (!ok_cnt($4) || !ok_cnt($9) || !ok_cnt($13)) { bad++; next }
       if (!ok_ts($5, 0) || !ok_ts($6, 1) || !ok_ts($7, 0) || !ok_ts($8, 0) || !ok_ts($10, 0) || !ok_ts($11, 0) || !ok_ts($12, 0)) { bad++; next }
+      if (action == "validate") next
+      if ($1 in latest) bad++
+      else count++
       vc++
+      latest[$1] = vc
       tag[vc] = $1; st[vc] = $4; ls[vc] = $5; lr[vc] = $6; dt[vc] = $7; fu[vc] = $8
       ipa[vc] = $10; pas[vc] = $11; mod[vc] = $12; rm[vc] = $13
     }
     END {
-      if (bad_hdr || !got_hdr) exit 2
+      if (bad_hdr || got_hdr != nfiles) exit 2
+      if (action == "validate") exit (bad || NR > max + 1)
+      rows = vc
+      vc = count + 0
       bad_s = (bad > 9999 ? "9999건 초과" : bad "건")
       vc_s = (vc > 9999 ? "9999부팅 초과" : vc "부팅")
       if (vc == 0) {
@@ -514,7 +538,8 @@ saved_history() {
       if (note != "") printf "저장 이력: %s (%s)\n", vc_s, note
       else printf "저장 이력: %s\n", vc_s
       start = (vc > max_show ? vc - max_show + 1 : 1)
-      for (i = start; i <= vc; i++) {
+      for (i = 1; i <= rows; i++) {
+        if (latest[tag[i]] != i || ++position < start) continue
         if (st[i] == "unknown") seg1 = "정지 불명"
         else if (st[i] == "0") seg1 = "정지 0회" (fu[i] != "-" && fu[i] != "unknown" ? "(최초 " fu[i] ")" : "")
         else if (lr[i] != "-" && lr[i] != "unconfirmed" && lr[i] != "unknown")
@@ -526,12 +551,13 @@ saved_history() {
         printf "  [이력] %s | %s | %s | %s\n", tag[i], seg1, seg2, seg3
       }
     }
-  ' "$HISTORY_FILE" 2>/dev/null; then
-    echo "저장 이력: 확정할 수 없음 (헤더 형식 오류)"
-    return 1
-  fi
-  return 0
+  ' "$@" 2>/dev/null
 }
+
+if [ "$mode" = save ]; then
+  save_history
+  exit $?
+fi
 
 if [ "$mode" = saved ]; then
   saved_history
