@@ -68,6 +68,10 @@ MUTANTS = [
     ('파티션 조회 실패를 무시', FLASH, "if ($_.FullyQualifiedErrorId -notlike 'CmdletizationQuery_NotFound*') { throw }", '', 'flash', '대상 확인 실패 partition'),
     ('빌드 PC 의 DNS 설정이 이미지에 남음', LB + '10-rootfs.sh.example', '[ -L "$NEW/etc/resolv.conf" ] || rm -f "$NEW/etc/resolv.conf"\n', '', 'build', 'test_build_host_dns_is_not_shipped'),
     ('강제 종료 뒤 임시 DNS 를 원본으로 여김', LB + 'build-lib.sh', '    [ ! -d "$resolver_tmp" ] || restore_resolver "$1" || die "이전 DNS 설정 복원 실패: $resolver_tmp"\n', '    :\n', 'build', 'test_resolver_after_killed_run'),
+    ('검증 전 이미지를 바로 내놓음', LB + 'rebuild-all.sh.example', 'N=$O/.unverified\n', 'N=$O\n', 'build', 'test_failure_keeps_previous_set'),
+    ('검증에 실패한 작업용 이미지를 남김', LB + 'rebuild-all.sh.example', 'rm -f "$IMG"; fi', ':; fi', 'build', 'test_failure_keeps_previous_set'),
+    ('옮기기 전에 옛 해시를 지우지 않음', LB + 'rebuild-all.sh.example', 'rm -f "$O/gbgo-live.img.sha256"\n', '', 'build', 'test_partial_publish_is_unusable'),
+    ('호스트 키가 든 루트로 이미지 생성', LB + '30-image.sh', 'no_host_keys "$R" ||', 'true ||', 'build', 'test_host_key_stops_image'),
     # 드라이버와 전원 기록
     ('IRQ 복구 작업이 한 번만 실행됨', S2, 'if (!ok || !chip->irq_requested)\n\t\ts2mm005_schedule(chip);\n}', 'if (!chip->irq_requested || (ok && false))\n\t\ts2mm005_schedule(chip);\n}', 'drivers', 's2mm005_test wake'),
     ('첫 a3 응답을 연결로 채택', S2, 's[0] == 0xa3 || s[0] == 0', 's[0] == 0', 'drivers', 's2mm005_test wake'),

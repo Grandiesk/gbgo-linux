@@ -4,12 +4,13 @@ set -eu
 B=/root/gbgo-build
 R=$B/rootfs
 SRC=/opt/gbgo-remote
-OUT=$SRC/out
+OUT=${GBGO_OUT:-$SRC/out}   # rebuild-all 은 검증 전 결과를 임시 폴더로 받는다
 E=$B/esp
 . "$SRC/livebuild/build-lib.sh"
 mkdir -p "$OUT"
 # dev/pts 나 겹친 바인드까지 $B 아래의 모든 마운트를 본다.
 assert_no_mounts "$B"
+no_host_keys "$R" || die "루트에 SSH 호스트 키가 남아 있음: $R/etc/ssh"
 safe_rm_tree "$E"; mkdir -p "$E/EFI/BOOT" "$E/grub" "$E/dtb" "$E/gbgo-logs"
 chr() { chroot "$R" /usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin DEBIAN_FRONTEND=noninteractive "$@"; }
 cleanup() {

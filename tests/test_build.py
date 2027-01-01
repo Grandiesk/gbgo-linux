@@ -3,7 +3,7 @@ import hashlib, shlex, subprocess, unittest
 from pathlib import Path
 import hostns
 from hostns import B, KV1, KV2, MOCK, R, SRC, make_rootfs, mount_tmpfs, mounts, run
-from gbgolib import boot_pairs, fake_initrd, fake_kernel, write_exe
+from gbgolib import boot_pairs, fake_initrd, fake_kernel, sha, write_exe
 
 LB = SRC / 'livebuild'
 OUT = SRC / 'out'
@@ -100,6 +100,32 @@ exit {rc}
         self.assertOk(run(LB / '10-rootfs.sh'))
         self.assertEqual(target.read_text(), 'keep')
         self.assertEqual((R / 'etc/hostname').read_bytes(), b'gbgo-live\n')
+
+    def test_live_hosts(self):
+        self.mmdebstrap(0)
+        hosts = Path('/tmp/newroot/etc/hosts')
+        target = hosts.parent / 'hosts-target'
+        target.write_text('192.0.2.1 builder.invalid\n')
+        for case in ('missing', 'regular', 'link'):
+            with self.subTest(case=case):
+                if case == 'regular':
+                    hosts.write_text('127.0.0.1 localhost localhost.localdomain\n'
+                                     ' 127.0.1.1\tbuilder.invalid\n::1 localhost ip6-localhost\n')
+                elif case == 'link':
+                    hosts.unlink()
+                    hosts.symlink_to(target)
+                self.assertOk(run(LB / '10-rootfs.sh'))
+                out = R / 'etc/hosts'
+                self.assertTrue(out.is_file() and not out.is_symlink())
+                text = out.read_text()
+                rows = [line.split() for line in text.splitlines()]
+                self.assertEqual([r for r in rows if r[:1] == ['127.0.1.1']], [['127.0.1.1', 'gbgo-live']])
+                for addr in ('127.0.0.1', '::1'):
+                    self.assertTrue(any(r[:2] == [addr, 'localhost'] for r in rows))
+                if case == 'regular':
+                    self.assertIn('localhost.localdomain', text)
+                self.assertNotIn('builder.invalid', text)
+                self.assertEqual(target.read_text(), '192.0.2.1 builder.invalid\n')
 
     def test_partial_kernel_list(self):
         make_rootfs()
@@ -377,6 +403,13 @@ case "$d" in */out/gbgo-live.img*) printf X | dd of="$d" bs=1 seek=5000000 conv=
         self.assertFails(run(LB / '30-image.sh'))
         self.assertEqual(resolv.read_text(), 'keep')
 
+    def test_host_key_stops_image(self):
+        (R / 'etc/ssh').mkdir()
+        (R / 'etc/ssh/ssh_host_ed25519_key').write_text('private')
+        self.assertFails(run(LB / '30-image.sh'))
+        self.assertNoImage()
+        self.assertFalse((B / 'gbgo-live.img').exists())
+
 
 class EspPackage(Base):
     def setUp(self):
@@ -437,15 +470,95 @@ class Rebuild(Base):
         for s in ('livebuild/25-diag-staging', 'livebuild/28-device-config', 'livebuild/40-internal-boot', 'scripts/verify-rootfs'):
             (SRC / f'{s}.sh').write_text(f'exit {int(s.endswith(bad)) if bad else 0}\n')
         (LB / '30-image.sh').write_text('''
+out=${GBGO_OUT:-/opt/gbgo-remote/out}
 seq 1 300000 > /root/gbgo-build/gbgo-live.img
-cd /root/gbgo-build && sha256sum gbgo-live.img > /opt/gbgo-remote/out/gbgo-live.img.sha256
+cp /root/gbgo-build/gbgo-live.img "$out/"
+cd /root/gbgo-build && sha256sum gbgo-live.img > "$out/gbgo-live.img.sha256"
+echo new > "$out/gbgo-live.packages.tsv"; echo new > "$out/gbgo-live.build.txt"
 ''')
+        if not '40-internal-boot'.endswith(bad or '-'):
+            (LB / '40-internal-boot.sh').write_text('''
+d=${GBGO_OUT:-/opt/gbgo-remote/out}/internal-esp
+rm -rf "$d"; mkdir "$d"; echo new > "$d/SHA256SUMS"
+''')
+
+    def previous(self):
+        """이전에 검증을 마치고 내놓은 한 벌"""
+        for n in ('img', 'img.sha256', 'img.gz', 'img.size', 'packages.tsv', 'build.txt'):
+            (OUT / f'gbgo-live.{n}').write_text('previous')
+        (OUT / 'internal-esp').mkdir(exist_ok=True)
+        (OUT / 'internal-esp/SHA256SUMS').write_text('previous')
+        return self.tree()
+
+    def tree(self):
+        return {str(f.relative_to(OUT)): sha(f) for f in OUT.rglob('*') if f.is_file()}
 
     def test_ok(self):
         self.assertOk(run(LB / 'rebuild-all.sh'))
         raw = subprocess.run(['gzip', '-dc', str(OUT / 'gbgo-live.img.gz')], check=True, capture_output=True).stdout
         self.assertEqual(raw, (B / 'gbgo-live.img').read_bytes())
         self.assertEqual(int((OUT / 'gbgo-live.img.size').read_text()), len(raw))
+
+    def test_publish_replaces_whole_set(self):
+        old = self.previous()
+        self.assertOk(run(LB / 'rebuild-all.sh'))
+        new = self.tree()
+        self.assertEqual(new.keys(), old.keys())
+        self.assertEqual([n for n in new if new[n] == old[n]], [])
+
+    def test_failure_keeps_previous_set(self):
+        """어느 단계에서 실패해도 검증하지 않은 산출물이 나오거나 이전 것이 바뀌지 않는다."""
+        for s in ('25-diag-staging', '28-device-config', '40-internal-boot', 'verify-rootfs', 'gzip'):
+            for first in (True, False):
+                with self.subTest(step=s, first=first):
+                    subprocess.run(['rm', '-rf', str(OUT)], check=True)
+                    OUT.mkdir()
+                    old = {} if first else self.previous()
+                    self.steps('' if s == 'gzip' else s)
+                    if s == 'gzip':
+                        write_exe(MOCK / 'gzip', '#!/bin/sh\nexit 1\n')
+                    self.assertFails(run(LB / 'rebuild-all.sh'))
+                    self.assertEqual(self.tree(), old)
+                    self.assertFalse((B / 'gbgo-live.img').exists(), '검증하지 않은 작업용 이미지가 남음')
+
+    def test_killed_before_verify(self):
+        """검증 도중 강제로 꺼져도 이전 한 벌은 그대로이고, 다음 실행이 잔여물을 치운다."""
+        old = self.previous()
+        (SRC / 'scripts/verify-rootfs.sh').write_text('kill -9 $PPID\n')
+        self.assertFails(run(LB / 'rebuild-all.sh'))
+        now = self.tree()
+        self.assertEqual({n: now.get(n) for n in old}, old)
+        self.assertFalse([n for n in now if n not in old and not n.startswith('.unverified/')])
+        self.steps()
+        self.assertOk(run(LB / 'rebuild-all.sh'))
+        self.assertEqual(self.tree().keys(), old.keys())
+
+    def test_leftover_mount_is_not_published(self):
+        old = self.previous()
+        (SRC / 'scripts/verify-rootfs.sh').write_text('mkdir -p /root/gbgo-build/left && mount -t tmpfs gbgo-test /root/gbgo-build/left\n')
+        self.assertFails(run(LB / 'rebuild-all.sh'))
+        self.assertIn('잔류 마운트', Path('/root/gbgo-rebuild.log').read_text())
+        self.assertEqual(self.tree(), old)
+
+    def test_partial_publish_is_unusable(self):
+        """옮기는 도중 실패하면 해시 파일이 없어 USB 기록 스크립트가 받아들이지 않는다."""
+        self.previous()
+        write_exe(MOCK / 'mv', '#!/bin/sh\ncase "$*" in *img.gz*) exit 1 ;; esac\nexec /usr/bin/mv "$@"\n')
+        self.assertFails(run(LB / 'rebuild-all.sh'))
+        self.assertNotIn('gbgo-live.img.sha256', self.tree())
+
+    def test_real_steps_stop_on_verify(self):
+        """실제 30·40·verify 를 이어서 돌린다. 시험용 루트는 verify 를 통과하지 못한다."""
+        make_rootfs()
+        for name in ('livebuild/30-image.sh', 'livebuild/40-internal-boot.sh', 'scripts/verify-rootfs.sh'):
+            (SRC / name).write_bytes((hostns.TREE / name).read_bytes())
+        old = self.previous()
+        p = run(LB / 'rebuild-all.sh')
+        self.assertFails(p)
+        log = Path('/root/gbgo-rebuild.log').read_text()
+        self.assertIn('OK   내장ESP 패키지 해시', log)   # 임시 위치의 새 패키지를 검사했다
+        self.assertIn('FAILED scripts/verify-rootfs', log)
+        self.assertEqual(self.tree(), old)
 
     def test_step_failures(self):
         for s in ('25-diag-staging', '28-device-config', '40-internal-boot', 'verify-rootfs'):
@@ -493,6 +606,24 @@ printf '%s\0' "$0" "$@"
 
 
 class Verify(Base):
+    def test_ssh_host_keys(self):
+        make_rootfs()
+        ssh = R / 'etc/ssh'
+        ssh.mkdir()
+        (ssh / 'sshd_config').touch()
+        verify = SRC / 'scripts/verify-rootfs.sh'
+        lines = verify.read_text().splitlines()
+        verify.write_text('\n'.join(l for l in lines if not l.startswith('chk "') or 'SSH 호스트 키' in l) + '\n')
+        self.assertOk(run(verify))
+        for name in ('ssh_host_ed25519_key', 'ssh_host_rsa_key.pub', 'ssh_host_other'):
+            with self.subTest(name=name):
+                path = ssh / name
+                path.touch()
+                p = run(verify)
+                path.unlink()
+                self.assertEqual(p.returncode, 1, p.out)
+                self.assertIn('FAIL SSH 호스트 키', p.out)
+
     def test_exit_code(self):
         make_rootfs()
         self.assertFails(run(SRC / 'scripts/verify-rootfs.sh'))

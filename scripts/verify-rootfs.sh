@@ -1,11 +1,13 @@
 #!/bin/sh
 # 루트FS 및 내장 ESP 산출물 핵심 무결성 검증 (디버깅 지뢰 제거 여부 포함)
 R=/root/gbgo-build/rootfs
-O=/opt/gbgo-remote/out/internal-esp/gbgo
+O=${GBGO_OUT:-/opt/gbgo-remote/out}/internal-esp/gbgo
+. /opt/gbgo-remote/livebuild/build-lib.sh
 # 하나라도 실패하면 종료 코드 1.
 bad=0
 chk() { if eval "$2" >/dev/null 2>&1; then echo "OK   $1"; else echo "FAIL $1"; bad=$((bad + 1)); fi; }
 
+chk "SSH 호스트 키 제거" "no_host_keys $R"
 chk "부팅 지뢰 제거(netcheck/livelog/diag자동)" "! [ -e $R/etc/systemd/system/timers.target.wants/gbgo-netcheck.timer ] && ! [ -e $R/etc/systemd/system/sysinit.target.wants/gbgo-livelog.service ] && ! [ -e $R/etc/systemd/system/timers.target.wants/gbgo-diag.timer ]"
 chk "gbgo-diag IMEI 마스킹"     "grep -q '<REDACTED>' $R/usr/local/sbin/gbgo-diag"
 chk "venus 비디오디코더 개방"   "! grep -q 'blacklist venus_core' $R/etc/modprobe.d/gbgo-staged.conf"

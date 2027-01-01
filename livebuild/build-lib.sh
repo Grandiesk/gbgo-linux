@@ -64,6 +64,14 @@ restore_resolver() {
   resolver_tmp=
 }
 
+# 배포할 루트에 SSH 호스트 키가 남아 있지 않은지. 확인하지 못해도 실패다.
+no_host_keys() { # $1=루트
+  [ ! -L "$1/etc/ssh" ] || return 1
+  [ -e "$1/etc/ssh" ] || return 0
+  hk_found=$(find "$1/etc/ssh" -maxdepth 1 -name 'ssh_host_*' -print -quit) || return 1
+  [ -z "$hk_found" ]
+}
+
 # initrd 를 끝까지 풀어 목록을 얻고, 같은 릴리스의 모듈이 들어 있는지 본다.
 # 호스트의 lsinitramfs 를 우선 쓴다(WSL1 처럼 arm64 chroot 가 안 되는 곳). 없으면 chr 함수로 루트 안의 것을 쓴다.
 check_initrd() { # $1=루트 $2=커널 릴리스

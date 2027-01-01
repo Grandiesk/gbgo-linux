@@ -10,7 +10,7 @@ B=/root/gbgo-build
 R=$B/rootfs
 E=$B/esp
 SRC=/opt/gbgo-remote
-OUT=$SRC/out/internal-esp
+OUT=${GBGO_OUT:-$SRC/out}/internal-esp
 G=$OUT/gbgo
 . "$SRC/livebuild/build-lib.sh"
 safe_rm_tree "$OUT"; mkdir -p "$G/dtb"

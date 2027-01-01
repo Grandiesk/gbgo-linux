@@ -34,6 +34,24 @@ tail -25 "$LOG"
 # 빌드 PC 이름을 남기지 않고, 새 루트의 링크도 따라 쓰지 않는다.
 rm -f "$NEW/etc/hostname"
 printf '%s\n' gbgo-live > "$NEW/etc/hostname"
+# 기존 localhost 별칭과 IPv6 항목은 보존한다. 링크는 읽거나 따라 쓰지 않는다.
+hosts=$NEW/etc/hosts
+src=/dev/null
+if [ ! -L "$hosts" ] && [ -f "$hosts" ]; then src=$hosts; fi
+tmp=$(mktemp "$NEW/etc/.hosts.XXXXXX")
+awk '
+  $1 == "127.0.1.1" { next }
+  $1 == "127.0.0.1" { v4=1 }
+  $1 == "::1" { v6=1 }
+  { print }
+  END {
+    if (!v4) print "127.0.0.1\tlocalhost"
+    print "127.0.1.1\tgbgo-live"
+    if (!v6) print "::1\tlocalhost ip6-localhost ip6-loopback"
+  }
+' "$src" > "$tmp"
+chmod 644 "$tmp"
+mv -fT "$tmp" "$hosts"
 # 설치 중에 생긴 SSH 호스트 키에는 빌드 PC 이름이 있고, 남기면 이 이미지를 쓰는 기기가 모두 같은 개인키를 갖는다.
 rm -f "$NEW"/etc/ssh/ssh_host_*
 # mmdebstrap 이 비워 둔 machine-id 로는 첫 부팅으로 인정되지 않는다. 조건을 풀어 없는 키만 기기에서 만든다.
