@@ -24,6 +24,57 @@ install_audio() {
   install -DT -m 755 /opt/gbgo-remote/livebuild/files/gbgo-modload "$modload"
 }
 
+# 설치와 검사가 같은 파일 목록을 쓴다. $1=처리 함수, $2=빌드 루트
+preload_files() (
+  while read -r mode src dst; do
+    "$1" "$mode" "/opt/gbgo-remote/livebuild/files/$src" "$2/$dst" || return 1
+  done <<'EOF'
+755 gbgo-preload usr/local/sbin/gbgo-preload
+755 gbgo-preload-wait usr/local/bin/gbgo-preload-wait
+755 gbgo-browser usr/local/bin/gbgo-browser
+755 gbgo-crd usr/local/bin/crd
+755 gbgo-desktop usr/local/bin/desktop
+644 gbgo-crd-labwc.xml usr/local/share/gbgo/labwc-crd.xml
+644 gbgo-preload.service etc/systemd/system/gbgo-preload.service
+EOF
+)
+
+install_preload_file() {
+  [ "$(realpath -m "$3")" = "$3" ] || die "preload 설치 경로에 링크가 있음: $3"
+  install -DT -o 0 -g 0 -m "$1" "$2" "$3"
+}
+
+install_preload() {
+  wants=$1/etc/systemd/system/multi-user.target.wants
+  [ "$(realpath -m "$wants")" = "$wants" ] || die "preload 활성화 경로에 링크가 있음"
+  link=$wants/gbgo-preload.service
+  if [ -e "$link" ] || [ -L "$link" ]; then
+    [ "$(readlink "$link")" = /etc/systemd/system/gbgo-preload.service ] || die "잘못된 preload 링크: $link"
+  fi
+  preload_files install_preload_file "$1" || die "preload 설치 실패"
+  # 빌드 중에는 실행하지 않고 다음 부팅에만 시작한다.
+  systemctl --root="$1" enable gbgo-preload.service
+}
+
+# Wayland(gbgo-desktop)와 Xorg(LightDM/Xfce Xsession)가 같은 초기 한글 프로필을 쓴다.
+fcitx5_files() (
+  while read -r mode src dst; do
+    "$1" "$mode" "/opt/gbgo-remote/livebuild/files/fcitx5/$src" "$2/$dst" || return 1
+  done <<'EOF'
+644 profile usr/local/share/gbgo/fcitx5/profile
+644 65gbgo-fcitx5-profile etc/X11/Xsession.d/65gbgo-fcitx5-profile
+EOF
+)
+
+install_fcitx5_file() {
+  [ "$(realpath -m "$3")" = "$3" ] || die "fcitx5 설정 경로에 링크가 있음: $3"
+  install -DT -o 0 -g 0 -m "$1" "$2" "$3"
+}
+
+install_fcitx5_profile() {
+  fcitx5_files install_fcitx5_file "$1" || die "fcitx5 초기 프로필 설치 실패"
+}
+
 # 새 루트(10)와 기존 루트(28)가 같은 선택 패키지와 로그인 설정을 쓴다.
 XFCE_PACKAGES="lightdm lightdm-gtk-greeter xfce4 xfce4-terminal xserver-xorg xserver-xorg-input-libinput xauth mate-polkit im-config fcitx5-frontend-gtk3 fcitx5-frontend-qt5 fcitx5-frontend-qt6 pulseaudio mesa-utils chromium fcitx5 fcitx5-hangul fonts-noto-cjk triggerhappy"
 XFCE_CONF=etc/lightdm/lightdm.conf.d/90-gbgo-xfce.conf

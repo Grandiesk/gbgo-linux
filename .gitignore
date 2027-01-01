@@ -18,3 +18,4 @@
 *.mbn
 *.decompiled.dts
 /dts/dtc-warnings*.txt
+/dts/build-out/

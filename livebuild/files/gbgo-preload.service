@@ -1,0 +1,14 @@
+[Unit]
+Description=Preload CRD/Wayland binaries into RAM page cache
+After=local-fs.target
+
+[Service]
+Type=oneshot
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=6
+ExecStart=/usr/local/sbin/gbgo-preload
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

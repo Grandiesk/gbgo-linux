@@ -333,6 +333,88 @@ else echo "$*" >> "$log"; fi''')
                         self.assertIn(message, p.out)
                         self.assertEqual(p.out.count('\n'), 1)
 
+    def test_fcitx5_profile_init(self):
+        src_dir = MOCK / 'fcitx5-src'
+        src_dir.mkdir()
+        profile_src = SRC / 'livebuild/files/fcitx5/profile'
+        hook_src = SRC / 'livebuild/files/fcitx5/65gbgo-fcitx5-profile'
+        expected = profile_src.read_text()
+        (src_dir / 'profile').write_text(expected)
+        fcitx_bin = MOCK / 'fcitx5-bin'
+        write_exe(fcitx_bin, 'echo "fcitx5 $*" >> "$log"\n')
+        hook = MOCK / '65gbgo-fcitx5-profile'
+        hook.write_text(hook_src.read_text()
+                        .replace('/usr/bin/fcitx5', str(fcitx_bin))
+                        .replace('/usr/local/share/gbgo/fcitx5', str(src_dir)))
+        runner = MOCK / 'source-xsession'
+        write_exe(runner, f'''#!/bin/sh
+set -e
+. "{hook}"
+printf '%s|%s|%s|%s|%s\\n' "${{XMODIFIERS:-}}" "${{GTK_IM_MODULE:-}}" "${{QT_IM_MODULE:-}}" "${{CLUTTER_IM_MODULE:-}}" "${{SDL_IM_MODULE:-}}"
+''')
+        # 1) 비어 있는 홈: 초기 한글 프로필 생성, IM 환경 변수 미오염, fcitx5 직접 실행 안 함
+        home = MOCK / 'home-fresh'
+        home.mkdir()
+        p = run(runner, env={'HOME': str(home), 'XDG_CONFIG_HOME': ''})
+        self.assertEqual(p.returncode, 0, p.out)
+        self.assertEqual(p.out.strip(), '||||')
+        self.assertFalse(self.log.exists())
+        prof = home / '.config/fcitx5/profile'
+        self.assertEqual(prof.read_text(), expected)
+        for token in ('[Groups/0]', 'DefaultIM=hangul', 'Name=keyboard-us', 'Name=hangul', '[GroupOrder]'):
+            self.assertIn(token, expected)
+        # 2) 이미 profile 이 있으면 덮어쓰지 않는다.
+        prof.write_text('# user custom profile\n')
+        self.assertEqual(run(runner, env={'HOME': str(home), 'XDG_CONFIG_HOME': ''}).returncode, 0)
+        self.assertEqual(prof.read_text(), '# user custom profile\n')
+        # 3) config 만 있고 profile 이 없으면 config 는 보존하고 profile 만 만든다.
+        prof.unlink()
+        cfg = home / '.config/fcitx5/config'
+        cfg.write_text('# user hotkeys\n')
+        self.assertEqual(run(runner, env={'HOME': str(home), 'XDG_CONFIG_HOME': ''}).returncode, 0)
+        self.assertEqual(prof.read_text(), expected)
+        self.assertEqual(cfg.read_text(), '# user hotkeys\n')
+        # 4) 절대 경로 XDG_CONFIG_HOME 을 따른다.
+        home_xdg = MOCK / 'home-xdg'
+        xdg = MOCK / 'xdg-cfg'
+        home_xdg.mkdir()
+        xdg.mkdir()
+        self.assertEqual(run(runner, env={'HOME': str(home_xdg), 'XDG_CONFIG_HOME': str(xdg)}).returncode, 0)
+        self.assertEqual((xdg / 'fcitx5/profile').read_text(), expected)
+        self.assertFalse((home_xdg / '.config').exists())
+        # 5) 심볼릭 링크는 따라 쓰지 않는다.
+        outside = MOCK / 'outside-target'
+        home_sym = MOCK / 'home-sym'
+        (home_sym / '.config/fcitx5').mkdir(parents=True)
+        (home_sym / '.config/fcitx5/profile').symlink_to(outside)
+        self.assertEqual(run(runner, env={'HOME': str(home_sym), 'XDG_CONFIG_HOME': ''}).returncode, 0)
+        self.assertFalse(outside.exists())
+        # 6) .config 생성이 실패해도 set -e Xsession 로그인을 중단하지 않는다.
+        home_bad = MOCK / 'home-bad'
+        home_bad.mkdir()
+        (home_bad / '.config').write_text('not a dir')
+        self.assertEqual(run(runner, env={'HOME': str(home_bad), 'XDG_CONFIG_HOME': ''}).returncode, 0)
+        # 7) fcitx5 바이너리가 없으면 아무것도 만들지 않는다.
+        fcitx_bin.unlink()
+        home_noim = MOCK / 'home-noim'
+        home_noim.mkdir()
+        self.assertEqual(run(runner, env={'HOME': str(home_noim), 'XDG_CONFIG_HOME': ''}).returncode, 0)
+        self.assertFalse((home_noim / '.config').exists())
+        # 8) gbgo-desktop (Wayland)도 같은 초기 프로필을 사용하고 기존 사용자 설정을 보존한다.
+        (MOCK / 'fcitx5').mkdir(exist_ok=True)
+        (MOCK / 'fcitx5/profile').write_text(expected)
+        (MOCK / 'done').touch()
+        self.mock('labwc', 'echo labwc >> "$log"')
+        desk = self.script('desktop')
+        home_wl = MOCK / 'home-wl'
+        home_wl.mkdir()
+        self.assertEqual(run(desk, env={'HOME': str(home_wl)}, timeout=5).returncode, 0)
+        wl_prof = home_wl / '.config/fcitx5/profile'
+        self.assertEqual(wl_prof.read_text(), expected)
+        wl_prof.write_text('# wayland custom\n')
+        self.assertEqual(run(desk, env={'HOME': str(home_wl)}, timeout=5).returncode, 0)
+        self.assertEqual(wl_prof.read_text(), '# wayland custom\n')
+
 
 # 지어낸 값이다. 어떤 경우에도 상태 도구의 출력에 나오면 안 된다.
 SECRETS = ('990000000000001', '8900000000000000001', '001010000000001', '+10000000000', 'secret-apn', 'secret-user',

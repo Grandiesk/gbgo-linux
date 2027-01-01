@@ -11,6 +11,10 @@ XFCE = set('lightdm lightdm-gtk-greeter xfce4 xfce4-terminal xserver-xorg xserve
            'xauth mate-polkit im-config fcitx5-frontend-gtk3 fcitx5-frontend-qt5 fcitx5-frontend-qt6 '
            'pulseaudio mesa-utils chromium fcitx5 fcitx5-hangul fonts-noto-cjk triggerhappy'.split())
 SEAT = 'etc/lightdm/lightdm.conf.d/90-gbgo-xfce.conf'
+PRELOAD_UNIT = 'etc/systemd/system/gbgo-preload.service'
+PRELOAD_LINK = 'etc/systemd/system/multi-user.target.wants/gbgo-preload.service'
+FCITX_PROFILE = 'usr/local/share/gbgo/fcitx5/profile'
+FCITX_HOOK = 'etc/X11/Xsession.d/65gbgo-fcitx5-profile'
 LID = 'etc/systemd/logind.conf.d/gbgo-lid.conf'
 LID_POLICY = ('[Login]\nHandleLidSwitch=suspend\nHandleLidSwitchExternalPower=suspend\n'
               'HandleLidSwitchDocked=ignore\n')
@@ -162,6 +166,10 @@ exit {rc}
             self.assertEqual((R / SEAT).exists(), mode == '1')
             self.assertTrue((R / LID).is_file())
             self.assertEqual((R / LID).read_text(), LID_POLICY)
+            self.assertTrue((R / PRELOAD_LINK).is_symlink())
+            self.assertEqual(str((R / PRELOAD_LINK).readlink()), '/' + PRELOAD_UNIT)
+            self.assertTrue((R / FCITX_PROFILE).is_file())
+            self.assertTrue((R / FCITX_HOOK).is_file())
         self.assertEqual((R / 'etc/systemd/system/default.target').readlink().name, 'multi-user.target')
         self.assertFails(run(LB / '10-rootfs.sh', env={'GBGO_XFCE': 'yes'}))
         self.assertTrue((R / SEAT).is_file())
@@ -731,6 +739,10 @@ esac
         (R / LID).write_text(LID_POLICY.replace('suspend', 'ignore'))
         self.assertOk(run(self.install))
         self.assertEqual((R / LID).read_text(), LID_POLICY)
+        self.assertTrue((R / PRELOAD_LINK).is_symlink())
+        self.assertEqual(str((R / PRELOAD_LINK).readlink()), '/' + PRELOAD_UNIT)
+        self.assertTrue((R / FCITX_PROFILE).is_file())
+        self.assertTrue((R / FCITX_HOOK).is_file())
         cmd = next(l.split() for l in (MOCK / 'xfce-apt.log').read_text().splitlines() if ' install ' in l)
         self.assertIn('--no-install-recommends', cmd)
         self.assertIn('--no-remove', cmd)
@@ -933,28 +945,99 @@ class Verify(Base):
     def test_preload_set(self):
         """대기 도구만 새것이면 잠금 파일이 없어 적재 중에도 기다리지 않는다. 한 벌인지 본다."""
         make_rootfs()
-        unit = 'etc/systemd/system/gbgo-preload.service'
-        wants = R / 'etc/systemd/system/multi-user.target.wants'
-        wants.mkdir(parents=True)
-        (R / unit).write_text('[Service]\n')
-        (wants / 'gbgo-preload.service').symlink_to(f'/{unit}')
         (R / 'usr/bin').mkdir()
         write_exe(R / 'usr/bin/flock', '')
-        files = {'sbin/gbgo-preload': 'preload', 'bin/gbgo-preload-wait': 'preload-wait', 'bin/crd': 'crd', 'bin/desktop': 'desktop'}
-        for dst, src in files.items():
-            (R / 'usr/local' / dst).parent.mkdir(parents=True, exist_ok=True)
-            write_exe(R / 'usr/local' / dst, (LB / f'files/gbgo-{src}').read_text())
         verify = keep_checks('preload 대기')
+        self.assertFails(run(verify))
+        install = MOCK / 'install-preload'
+        install.write_text(f'set -eu\n. {LB}/build-lib.sh\ninstall_preload {R}\n')
+        self.assertOk(run(install))
+        self.assertOk(run(install))
         self.assertOk(run(verify))
-        for dst in files:
-            with self.subTest(old=dst):
-                f = R / 'usr/local' / dst
-                text = f.read_text()
+        files = {'usr/local/sbin/gbgo-preload': 'gbgo-preload',
+                 'usr/local/bin/gbgo-preload-wait': 'gbgo-preload-wait',
+                 'usr/local/bin/gbgo-browser': 'gbgo-browser',
+                 'usr/local/bin/crd': 'gbgo-crd', 'usr/local/bin/desktop': 'gbgo-desktop',
+                 'usr/local/share/gbgo/labwc-crd.xml': 'gbgo-crd-labwc.xml',
+                 PRELOAD_UNIT: 'gbgo-preload.service'}
+        for dst, src in files.items():
+            with self.subTest(dst=dst):
+                f = R / dst
+                mode = 0o644 if src.endswith(('.xml', '.service')) else 0o755
+                self.assertEqual((f.stat().st_uid, f.stat().st_gid, f.stat().st_mode & 0o777), (0, 0, mode))
+                text = (LB / 'files' / src).read_text()
+                self.assertEqual(f.read_text(), text)
+                f.chmod(0o600)
+                self.assertFails(run(verify))
+                f.chmod(mode)
                 f.write_text(text + '# old\n')
                 self.assertFails(run(verify))
-                f.write_text(text)
-        (wants / 'gbgo-preload.service').unlink()
+                f.unlink()
+                self.assertFails(run(verify))
+                self.assertOk(run(install))
+        unit = (R / PRELOAD_UNIT).read_text().splitlines()
+        # 실기에서 쓰는 유닛과 같아야 한다. 실행 순서, 낮은 우선순위, 완료 뒤 상태 유지를 본다.
+        for line in ('After=local-fs.target', 'Type=oneshot', 'RemainAfterExit=yes', 'Nice=10',
+                     'IOSchedulingClass=best-effort', 'IOSchedulingPriority=6',
+                     'ExecStart=/usr/local/sbin/gbgo-preload', 'WantedBy=multi-user.target'):
+            self.assertIn(line, unit)
+        link = R / PRELOAD_LINK
+        link.unlink()
         self.assertFails(run(verify))
+        link.symlink_to('/usr/bin/flock')  # 존재하지만 잘못된 대상
+        self.assertFails(run(verify))
+        self.assertFails(run(install))
+        link.unlink()
+        self.assertOk(run(install))
+        self.assertOk(run(verify))
+        crd = R / 'usr/local/bin/crd'
+        crd.unlink()
+        crd.symlink_to(MOCK / 'outside')
+        self.assertFails(run(install))
+        self.assertFalse((MOCK / 'outside').exists())
+
+    def test_fcitx5_profile(self):
+        make_rootfs()
+        verify = keep_checks('fcitx5 초기 프로필')
+        self.assertFails(run(verify))
+        install = MOCK / 'install-fcitx5'
+        install.write_text(f'set -eu\n. {LB}/build-lib.sh\ninstall_fcitx5_profile {R}\n')
+        self.assertOk(run(install))
+        self.assertOk(run(install))
+        self.assertOk(run(verify))
+        hook_name = Path(FCITX_HOOK).name
+        self.assertNotIn('.', hook_name)
+        self.assertLess(hook_name, '70im-config_launch')
+        files = {FCITX_PROFILE: 'profile', FCITX_HOOK: '65gbgo-fcitx5-profile'}
+        for dst, src in files.items():
+            with self.subTest(dst=dst):
+                f = R / dst
+                self.assertEqual((f.stat().st_uid, f.stat().st_gid, f.stat().st_mode & 0o777), (0, 0, 0o644))
+                text = (LB / 'files/fcitx5' / src).read_text()
+                self.assertEqual(f.read_text(), text)
+                f.chmod(0o600)
+                self.assertFails(run(verify))
+                f.chmod(0o644)
+                f.write_text(text + '# modified\n')
+                self.assertFails(run(verify))
+                f.unlink()
+                self.assertFails(run(verify))
+                self.assertOk(run(install))
+        prof_lines = (R / FCITX_PROFILE).read_text().splitlines()
+        for line in ('[Groups/0]', 'Name=Default', 'Default Layout=us', 'DefaultIM=hangul',
+                     'Name=keyboard-us', 'Name=hangul', '[GroupOrder]', '0=Default'):
+            self.assertIn(line, prof_lines)
+        outside = MOCK / 'outside-fcitx5'
+        for dst in files:
+            target = R / dst
+            target.unlink()
+            target.symlink_to(outside)
+            self.assertFails(run(verify))
+            self.assertFails(run(install))
+            self.assertFalse(outside.exists())
+            target.unlink()
+            self.assertOk(run(install))
+        self.assertOk(run(verify))
 
     def test_lte_firmware(self):
         make_rootfs()

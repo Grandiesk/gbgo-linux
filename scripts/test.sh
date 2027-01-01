@@ -10,15 +10,15 @@ err=0
 fail() { echo "FAIL: $*" >&2; err=1; }
 
 # 1) 셸 스크립트 문법 (빌드 단계, 설치 파일, 보조 스크립트)
-for f in livebuild/*.sh livebuild/*.sh.example scripts/*.sh dts/*.sh kernel/*.sh livebuild/files/gbgo-* livebuild/files/audio/*.sh livebuild/files/audio/gbgo-volume; do
+for f in livebuild/*.sh livebuild/*.sh.example scripts/*.sh dts/*.sh kernel/*.sh livebuild/files/gbgo-* livebuild/files/audio/*.sh livebuild/files/audio/gbgo-volume livebuild/files/fcitx5/65gbgo-fcitx5-profile; do
   [ -f "$f" ] || continue
   case "$f" in *.service|*.timer|*.conf|*.xml) continue ;; esac
-  case "$f" in */build-lib.sh) ;; *) head -1 "$f" | grep -q '^#!.*sh' || continue ;; esac
+  case "$f" in */build-lib.sh|*/65gbgo-fcitx5-profile) ;; *) head -1 "$f" | grep -q '^#!.*sh' || continue ;; esac
   sh -n "$f" 2>/dev/null || fail "sh -n $f"
 done
 
 # 2) 리눅스로 가는 파일은 LF 여야 함 (CRLF 로 실기에서 깨진 적 있음)
-for f in livebuild/*.sh livebuild/*.sh.example scripts/*.sh tests/*.py tests/*.c tests/*.h kernel/*.sh kernel/*.config livebuild/files/*.cfg livebuild/files/*.conf livebuild/files/gbgo-* livebuild/files/desktop/* livebuild/files/audio/* livebuild/files/modprobe/* drivers/bq25710/* drivers/ps8743/* drivers/s2mm005/* dts/*.dts; do
+for f in livebuild/*.sh livebuild/*.sh.example scripts/*.sh tests/*.py tests/*.c tests/*.h kernel/*.sh kernel/*.config livebuild/files/*.cfg livebuild/files/*.conf livebuild/files/gbgo-* livebuild/files/desktop/* livebuild/files/audio/* livebuild/files/fcitx5/* livebuild/files/modprobe/* drivers/bq25710/* drivers/ps8743/* drivers/s2mm005/* dts/*.dts; do
   [ -f "$f" ] || continue
   grep -q "$(printf '\r')" "$f" && fail "CRLF in $f"
 done
@@ -42,6 +42,12 @@ grep -qE '^[[:space:]]*SW_LID' "$audio/gbgo-keys.conf" && fail "triggerhappy SW_
 for pair in '1 headphone' '0 speaker'; do
   grep -Eq "^SW_HEADPHONE_INSERT[[:space:]]+${pair% *}[[:space:]]+/usr/local/sbin/gbgo-audio-routes ${pair#* }$" "$audio/gbgo-keys.conf" || fail "jack $pair"
 done
+
+fcitx=livebuild/files/fcitx5
+for token in '\[Groups/0\]' '^DefaultIM=hangul$' '^Name=keyboard-us$' '^Name=hangul$' '\[GroupOrder\]'; do
+  grep -Eq "$token" "$fcitx/profile" || fail "fcitx5 profile $token"
+done
+grep -Eq '^[[:space:]]*(export[[:space:]]+)?(XMODIFIERS|GTK_IM_MODULE|QT_IM_MODULE|CLUTTER_IM_MODULE|SDL_IM_MODULE)=' "$fcitx/65gbgo-fcitx5-profile" && fail "fcitx5 hook sets IM env"
 
 # 4-b) gbgo-crd 전용 labwc 설정 정적 검사 (기본 키바인딩 자동 적재 및 원격 단축키 가로채기 방지)
 "$PY" -c '

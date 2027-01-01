@@ -1,0 +1,16 @@
+# Xsession.d 에서 source 된다(70im-config_launch 이전). fcitx5 실행과 IM 환경 변수는 im-config 에 맡긴다.
+# 기존 사용자 설정이 없을 때만 초기 한글 프로필을 복사하고, 실패해도 로그인을 막지 않는다.
+(
+  [ -x /usr/bin/fcitx5 ] || exit 0
+  [ -n "${HOME:-}" ] && [ -d "$HOME" ] && [ ! -L "$HOME" ] || exit 0
+  src=/usr/local/share/gbgo/fcitx5
+  [ -f "$src/profile" ] && [ ! -L "$src/profile" ] || exit 0
+  case "${XDG_CONFIG_HOME:-}" in
+    /*) cfg=$XDG_CONFIG_HOME ;;
+    *) cfg=$HOME/.config ;;
+  esac
+  fc=$cfg/fcitx5
+  [ ! -L "$cfg" ] && [ ! -L "$fc" ] || exit 0
+  [ ! -e "$fc/profile" ] && [ ! -L "$fc/profile" ] || exit 0
+  mkdir -p "$fc" && cp -rn -- "$src/." "$fc/"
+) || true
