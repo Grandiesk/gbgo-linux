@@ -89,7 +89,7 @@ Debian 13 arm64에서 LightDM과 Xfce 4.20의 **Xorg 세션**을 먼저 시험�
 
    Xfce 세션에서 `fcitx5` 단일 자동 시작(1개 프로세스, 현재 그룹 `Default`), IM 환경 변수(`GTK_IM_MODULE`·`QT_IM_MODULE`·`SDL_IM_MODULE`=`fcitx`, `XMODIFIERS`=`@im=fcitx`), 기존 `~/.config/fcitx5/profile`(0600)·`config`(0644) 보존과 빈 임시 폴더의 초기 두 파일 0600 생성을 확인했다(B30).
 
-   GTK·Chromium·Qt5·Qt6 한영 전환, 노트북 한영 키의 실제 입력 값(`Alt_R` 포함)과 `Alt_R`을 조합키로 쓰는 앱, `gbgo-desktop` 비회귀, SSH 접속 없이 시작한 Xfce 세션의 PulseAudio, 두 번째 Xfce 로그인 설정 유지는 실기 미확인이다.
+   GTK·Chromium·Qt5·Qt6 한영 전환, 노트북 한영 키의 실제 입력 값(`Alt_R` 포함)과 `Alt_R`을 조합키로 쓰는 앱, `gbgo-desktop` 비회귀, SSH 접속 없이 시작한 Xfce 세션의 PulseAudio, Xfce 재로그인 후 `fcitx5` 설정 유지는 실기 미확인이다.
 
    Xorg에서는 fcitx5 시작과 `GTK_IM_MODULE`·`QT_IM_MODULE`·`XMODIFIERS` 설정을 `im-config`의 Xsession 훅에만 맡긴다.
 
@@ -193,7 +193,7 @@ Debian 13 arm64에서 LightDM과 Xfce 4.20의 **Xorg 세션**을 먼저 시험�
      `/etc` 전체·믹서 값·ESP·`/boot` 통합 해시는 시험 전과 같았고 최종 상태는 `lightdm` inactive·`multi-user.target`·tty1·실패 유닛 0이다.
 
      화면을 직접 본 것은 아니며 B30 시점에는 화면 표시·입력·한영 전환·소리 듣기·물리 키·덮개 절전·`crd`/`desktop`·재부팅 뒤 시험이 남아 있었다.
-   - **실기 확인 남음**: 실제 LightDM 로그인 화면·Xfce 바탕 화면·패널 음량 아이콘 표시와 클릭/스크롤, 키보드(`libinput`)·터치패드 입력, `gbgo` 계정 암호 로그인, VT 전환 키(원격 greeter 기동·중지, Xfce 세션 시작·로그아웃 복귀, 기존 `~/.config/xfce4` 폴더+표식 파일 보존, 2회차 로그인 설정 유지, 반복 첫 로그인 `enable-keyboard-shortcuts=false`는 프로세스·xfconf 기준으로 확인), 첫 로그인 때 `triggerhappy`가 아직 시작되지 않은 경우의 단축키 경합(그래픽 로그인 기본 전환 시 재확인), GTK·Chromium·Qt5·Qt6 한영 전환과 실제 한영 키 값, 소리 듣기·물리 음량/밝기 키 중복 없음·Waybar 표시·헤드폰 삽입/제거, 덮개 닫기 절전·열기 복귀(새 logind 정책은 적용 확인, 덮개를 닫으면 절전하므로 복귀 시험 전까지 열어 둠), `crd`/`desktop` 물리 실기와 `gbgo-desktop` 비회귀, SSH 없이 시작한 세션의 PulseAudio·`xfce4-power-manager` 설치 시 키 중복.
+   - **실기 확인 남음**: 실제 LightDM 로그인 화면·Xfce 바탕 화면·패널 음량 아이콘 표시와 클릭/스크롤, 키보드(`libinput`)·터치패드 입력, `gbgo` 계정 암호 로그인, VT 전환 키(원격 greeter 기동·중지, Xfce 세션 시작·로그아웃 복귀, 기존 `~/.config/xfce4` 폴더+표식 파일 보존, 2회차 로그인에서 패널 크기·음량 단축키 설정 유지, 반복 첫 로그인 `enable-keyboard-shortcuts=false`는 프로세스·xfconf 기준으로 확인), 첫 로그인 때 `triggerhappy`가 아직 시작되지 않은 경우의 단축키 경합(그래픽 로그인 기본 전환 시 재확인), GTK·Chromium·Qt5·Qt6 한영 전환과 실제 한영 키 값, 소리 듣기·물리 음량/밝기 키 중복 없음·Waybar 표시·헤드폰 삽입/제거, 덮개 닫기 절전·열기 복귀(새 logind 정책은 적용 확인, 덮개를 닫으면 절전하므로 복귀 시험 전까지 열어 둠), `crd`/`desktop` 물리 실기와 `gbgo-desktop` 비회귀, SSH 없이 시작한 세션의 PulseAudio·`xfce4-power-manager` 설치 시 키 중복.
 
 ## Phase 4 — LTE
 
@@ -211,7 +211,7 @@ Debian 13 arm64에서 LightDM과 Xfce 4.20의 **Xorg 세션**을 먼저 시험�
 
    재부팅 시 `/run` 저널과 `stages.txt`가 사라지는 문제를 메우기 위해 `--save` 옵션(root 전용)과 [gbgo-lte-history.service](livebuild/files/gbgo-lte-history.service)·[gbgo-lte-history.timer](livebuild/files/gbgo-lte-history.timer)(부팅 2분 뒤 시작, 15분 주기)을 추가했다.
 
-   원본 `boot_id` 대신 도메인 분리 SHA-256 앞 8자리(`b-XXXX-XXXX`)로 부팅을 구분해 `/var/log/gbgo/lte-history.tsv`(root `0600`, 같은 부팅 제자리 갱신·밀려난 오류 보존(오래 켠 부팅의 횟수는 최솟값), 200부팅/64 KiB 초과 시 `.1` 회전, 게시 두 파일 합 최대 128 KiB·임시 파일 별도, 잘못된 기존 파일은 자동 회전 대신 저장 중단)에 식별자와 5자리 이상 숫자 없이 기록한다.
+   원본 `boot_id` 대신 도메인 분리 SHA-256 앞 8자리(`b-XXXX-XXXX`)로 부팅을 구분해 `/var/log/gbgo/lte-history.tsv`(root `0600`, 같은 부팅 제자리 갱신·밀려난 오류 보존(오래 켠 부팅의 횟수는 최솟값), 데이터 200행(보통 부팅당 1행) 또는 파일 크기 64 KiB 초과 시 `.1` 회전, 게시 두 파일 합 최대 128 KiB·임시 파일 별도, 잘못된 기존 파일은 자동 회전 대신 저장 중단)에 식별자와 5자리 이상 숫자 없이 기록한다.
 
    저장된 다중 부팅 이력은 기본 실행 하단과 `--saved` 단독 옵션으로 회전본(`/var/log/gbgo/lte-history.tsv.1`)→현재 파일 순(최대 2개 파일)을 함께 읽어 읽기 전용 요약(총 고유 부팅 수·손상/중복 줄은 개수만 표시·최근 최대 5부팅의 익명 태그·정지/복구·단계·`rmtfs` 재시작, 원문 미출력)을 보여 주며, 조회도 저장과 같은 경로·부모·파일 권한 검사와 13열 화이트리스트를 쓰고 중복 태그는 마지막 유효 행만 세며, root 조회는 공유 잠금·저장은 배타 잠금으로 서로 최대 3초 대기한다(3초 초과 시 실패·종료 코드 1로 끝나므로 잠시 뒤 재시도, 파일·헤더 오류는 전체 조회 실패, 본문 행 오류는 해당 행만 제외, 성공 확인 뒤에만 출력)(A27·C28·A28·B29).
 
@@ -221,7 +221,7 @@ Debian 13 arm64에서 LightDM과 Xfce 4.20의 **Xorg 세션**을 먼저 시험�
 
    27단계 예제도 `/usr/local/bin/gbgo-lte-status`를 설치한다.
 
-   기존 루트를 재사용하는 `rebuild-all`은 비공개 28단계에 `install_lte_history`를 넣기 전에는 `LTE 이력 타이머 한 벌` 검사에서 멈춘다.
+   비공개 28단계에도 `install_lte_history`를 반영하고 오버레이 모의 실행을 마쳤다(B37). 다만 실제 25→28 재빌드로 기존 루트에 반영하기 전에는 `LTE 이력 타이머 한 벌` 검사에서 멈춘다.
 
    `scripts/verify-rootfs.sh`는 `LTE 모듈 순서`에서 주석·문자열을 뺀 실제 `step`/`modprobe` 호출이 위 순서로 한 번씩인지와 자동 적재 차단(`blacklist`)을 함께 본다.
 
@@ -239,7 +239,7 @@ Debian 13 arm64에서 LightDM과 Xfce 4.20의 **Xorg 세션**을 먼저 시험�
 
 이 작업은 리눅스 커널에 제출하지 않고 이 저장소에서만 유지한다. 가져다 쓰기 전에 아래 문제를 먼저 확인하기 바란다. 아직 고치지 않은 것들이다.
 
-- **비공개 빌드의 덮개·오디오 설정** — 비공개 28단계의 이전 `ignore` 덮개 설정을 새 `gbgo-lid.conf`로 교체하고, 옛 오디오 사본 복사도 `install_audio`로 바꿔야 한다. 비공개 25단계가 이전 `gbgo-modload`를 다시 복사하므로 그 단계에서도 공개본을 쓰거나 28단계에서 반드시 덮어쓴다. 서비스 등록·활성화는 25단계에 남는다. 공개본은 진단용 ESP 스크립트 자동 실행과 마지막 저널·네트워크 주소 복사를 제외했다. 확인한 비공개 키 사본에는 `SW_LID`가 없으며 실기에서도 제거했다. `verify-rootfs.sh`는 다른 logind 조각의 `HandleLidSwitch*`, triggerhappy의 `SW_LID`, 그리고 `오디오 한 벌`·`modload: alsa` 불일치를 거부한다.
+- **비공개 빌드의 덮개·오디오 설정** — 2027-01-02 비공개 27·28단계 스크립트와 25단계 `gbgo-modload` 원본을 공개 `build-lib.sh` 함수(`install_lid_policy`·`install_audio`·`install_preload`·`install_fcitx5_profile`·`install_bt_addr`·`install_lte_history`, Xfce 루트 한정 `install_xfce_keys`·`install_xfce_panel`·`configure_xfce`)로 동기화하고 공개 파일 29개를 `cmp`로 대조했다. 기존 WSL 루트를 읽기 전용 바탕으로 둔 오버레이에서 25단계 1회·28단계 2회를 모의 실행해 모두 종료 코드 0을 얻었고, 공개 `verify-rootfs.sh` 실패는 22개에서 9개로 줄었다(B37). 실제 재빌드(25→28·apt·DKMS·initramfs·이미지 생성)와 실기 부팅은 미실행이며, WSL에 `/mnt/e`를 마운트해야 한다. 비공개 원본 8개는 `backup-20270102`에 백업했고 `files/`는 기존 5개 교체·24개 추가다. 남은 공개 검사 실패 9개는 SSH 호스트 키·`gbgo-diag` 마스킹·`venus_core` 차단·zram·키보드 규칙·데스크톱 구성·ps8743 DKMS·ESP 기본 항목·내장 ESP 패키지 해시로 이번 동기화 범위 밖이다. 비공개 `tmp/verify-rootfs.sh`는 옛 `HandleLidSwitch=ignore`를 기대하므로 28단계 반영 뒤 `덮개 무시`가 실패한다. 공개본은 진단용 ESP 스크립트 자동 실행과 마지막 저널·네트워크 주소 복사를 제외했다. 확인한 비공개 키 사본에는 `SW_LID`가 없으며 실기에서도 제거했다. 공개 `verify-rootfs.sh`는 루트FS 안의 절대 대상 심볼릭 링크를 호스트 기준으로 해석해 통과시키던 오탐(P1)을 C33에서 수정했다: `부팅 지뢰 제거`는 호스트 미존재 절대 링크·다른 wants/requires·루트 탈출 링크를 거부하고, Xfce 부분 설치 트리거·`venus`·`Xfce 로그인 설정`·`CRD`·`LTE 상태 도구`·`ESP 읽기 전용 도구`·`커널 고정 도구`는 비링크 일반 파일을 요구하며, `lid_alone`은 비마스크 링크를 거부하고 `bt_addr_disabled`는 루트 밖 디렉터리 링크를 거부한다. 회귀 시험 `test_boot_mines_and_root_symlinks`와 변이 6개를 추가해 전체 365개 시험(건너뜀 0)과 변이 패턴 218개 유일 일치를 확인했다. 실제 비공개 루트에서 25→28 재실행 뒤 검증과 부팅 지뢰 비활성화 여부는 남아 있다.
 - **커널 보안 업데이트** — 커널과 헤더 버전을 고정하므로 보안 업데이트가 자동으로 들어오지 않는다. 새 커널은 [직접 갱신](docs/kernel-update.md#갱신)해야 한다.
 - **실기 initrd 차이** — 커널 관련 패키지 12개를 고정하고 ESP에 직접 쓰던 도구를 읽기 전용 `gbgo-sync-esp`와 [알림 훅](livebuild/files/gbgo-esp-hook)으로 교체했다. 현재 ESP와 USB 루트의 initrd가 달라 `--check`가 `UPDATE NEEDED`를 표시한다. 다음 교체 전에 진단용 `gbgo-crumb`을 initrd에 포함할지 소유자가 결정한다.
 - **Linux 기본 부팅** — ESP에 커널을 한 벌만 두는 방식은 Windows가 기본이고 Linux를 1회 부팅으로 시작한다는 전제에 기댄다. Linux를 기본 부팅으로 바꾸면 이 방식을 다시 검토해야 한다.
@@ -248,10 +248,10 @@ Debian 13 arm64에서 LightDM과 Xfce 4.20의 **Xorg 세션**을 먼저 시험�
 - **기존 2026-12-12 빌드 산출물과 `rebuild-all` 재사용 한계** — 이 PC에 남아 있는 2026-12-12 산출물(로컬 `out/` 및 WSL `/root/gbgo-build/rootfs`·`gbgo-live.img`)에는 SSH 호스트 개인키와 빌드 PC 이름이 든 공개키가 들어 있어 배포하면 안 된다(이미 공유한 적이 있으면 받은 기기에서 호스트 키를 재생성해야 한다). `10-rootfs.sh.example`의 키 제거는 10단계부터 새로 만든 루트에만 적용되고 기존 루트를 재사용하는 `rebuild-all`에는 적용되지 않으므로, `30-image.sh`와 `scripts/verify-rootfs.sh`가 `ssh_host_*` 잔존 시 실패한다. 따라서 기존 WSL 루트를 그대로 두고 `rebuild-all`을 실행하면 30단계에서 멈춘다.
 
   소유자 결정(2027-01-01)으로 기존 2026-12-12 산출물과 루트는 그대로 두고 배포만 금지하기로 했다.
-- **preload 비공개 빌드 반영과 부팅 확인** — 공개 10단계와 `28-xfce.sh.example`은 `install_preload`로 대기 도구·실행 스크립트·브라우저·CRD 설정·[서비스](livebuild/files/gbgo-preload.service) 7개 파일을 root 소유·지정 권한으로 설치하고 다음 부팅부터 활성화한다. 공개 유닛은 실기 유닛과 같고 7개 파일의 해시·권한도 실기와 일치한다. 비공개 25·28단계에 같은 함수 호출을 반영해야 하며, 2027-01-02 재부팅 뒤 새 잠금·완료 표식 스크립트가 동작함을 확인했고 `crd`·`desktop`의 대기·시간 초과 안내는 실기 미확인이다.
-- **fcitx5 초기 설정 비공개 반영과 실기 확인** — 공개 10단계와 `28-xfce.sh.example`은 `install_fcitx5_profile`로 초기 한글 `profile`·한영 키 `config`와 Xsession 훅 세 파일을 설치하고 `verify-rootfs.sh`의 `fcitx5 초기 프로필`에서 원본·소유자·권한을 확인한다. 2027-01-01 실기에 세 파일을 배포했고 기존 사용자 홈은 변경하지 않았으나, 비공개 28단계에 같은 함수 호출을 반영하기 전에는 기존 루트 재빌드에서 이 검사가 실패한다. Xfce X11 세션에서 `fcitx5` 단일 자동 시작(1개 프로세스·그룹 `Default`)·IM 환경 변수·기존 `profile`/`config` 보존은 확인했고(B30), GTK·Chromium·Qt5·Qt6 한영 전환, 노트북 한영 키의 실제 입력 값, `gbgo-desktop` 비회귀, SSH 없이 시작한 세션의 PulseAudio, 두 번째 Xfce 로그인 설정 유지는 실기 미확인이다.
-- **BT 주소 도구 비공개 반영과 실기 확인** — 공개 10단계와 `28-xfce.sh.example`은 `install_bt_addr`로 [gbgo-bt-addr](livebuild/files/gbgo-bt-addr)(0755)와 [gbgo-bt-addr.service](livebuild/files/gbgo-bt-addr.service)(0644)를 기본 비활성 상태로 설치하고, `verify-rootfs.sh`의 `BT 주소 도구(기본 비활성)`에서 원본·소유자·권한과 유닛 미활성(wants/requires 링크 없음)을 검사한다. 비공개 28단계에 같은 함수 호출을 반영하기 전에는 기존 루트 재빌드에서 이 검사가 실패한다. 주소가 없는 기기에서의 실제 적용·스캔·페어링·재부팅 뒤 유지 여부는 실기 미확인이다.
-- **Xfce 키 기본값 비공개 반영과 실기 확인** — Xfce를 선택한 10단계와 28단계는 `install_xfce_keys`로 `gbgo-xfce-keys`(0755)와 `gbgo-xfce-keys.desktop`(0644)을 설치하고 `verify-rootfs.sh`의 `Xfce 키 기본값`에서 검사한다. 비공개 28단계에도 같은 함수 호출을 반영해야 기존 루트 재빌드에서 이 검사가 통과한다.
+- **preload 비공개 빌드 반영과 부팅 확인** — 공개 10단계와 `28-xfce.sh.example`은 `install_preload`로 대기 도구·실행 스크립트·브라우저·CRD 설정·[서비스](livebuild/files/gbgo-preload.service) 7개 파일을 root 소유·지정 권한으로 설치하고 다음 부팅부터 활성화한다. 공개 유닛은 실기 유닛과 같고 7개 파일의 해시·권한도 실기와 일치한다. 비공개 25·28단계에도 같은 함수 호출을 반영하고 오버레이 모의 실행을 마쳤으며(B37), 실제 25→28 재빌드로 기존 루트에 반영하기 전에는 이 검사가 실패한다. 2027-01-02 재부팅 뒤 새 잠금·완료 표식 스크립트가 동작함을 확인했고 `crd`·`desktop`의 대기·시간 초과 안내는 실기 미확인이다.
+- **fcitx5 초기 설정 비공개 반영과 실기 확인** — 공개 10단계와 `28-xfce.sh.example`은 `install_fcitx5_profile`로 초기 한글 `profile`·한영 키 `config`와 Xsession 훅 세 파일을 설치하고 `verify-rootfs.sh`의 `fcitx5 초기 프로필`에서 원본·소유자·권한을 확인한다. 2027-01-01 실기에 세 파일을 배포했고 기존 사용자 홈은 변경하지 않았다. 비공개 28단계에도 같은 함수 호출을 반영하고 오버레이 모의 실행을 마쳤으나(B37), 실제 25→28 재빌드로 기존 루트에 반영하기 전에는 이 검사가 실패한다. Xfce X11 세션에서 `fcitx5` 단일 자동 시작(1개 프로세스·그룹 `Default`)·IM 환경 변수·기존 `profile`/`config` 보존은 확인했고(B30), GTK·Chromium·Qt5·Qt6 한영 전환, 노트북 한영 키의 실제 입력 값, `gbgo-desktop` 비회귀, SSH 없이 시작한 세션의 PulseAudio, Xfce 재로그인 후 `fcitx5` 설정 유지는 실기 미확인이다.
+- **BT 주소 도구 비공개 반영과 실기 확인** — 공개 10단계와 `28-xfce.sh.example`은 `install_bt_addr`로 [gbgo-bt-addr](livebuild/files/gbgo-bt-addr)(0755)와 [gbgo-bt-addr.service](livebuild/files/gbgo-bt-addr.service)(0644)를 기본 비활성 상태로 설치하고, `verify-rootfs.sh`의 `BT 주소 도구(기본 비활성)`에서 원본·소유자·권한과 유닛 미활성(wants/requires 링크 없음)을 검사한다. 비공개 28단계에도 같은 함수 호출을 반영하고 오버레이 모의 실행을 마쳤으나(B37), 실제 25→28 재빌드로 기존 루트에 반영하기 전에는 이 검사가 실패한다. 주소가 없는 기기에서의 실제 적용·스캔·페어링·재부팅 뒤 유지 여부는 실기 미확인이다.
+- **Xfce 키 기본값 비공개 반영과 실기 확인** — Xfce를 선택한 10단계와 28단계는 `install_xfce_keys`로 `gbgo-xfce-keys`(0755)와 `gbgo-xfce-keys.desktop`(0644)을 설치하고 `verify-rootfs.sh`의 `Xfce 키 기본값`에서 검사한다. 비공개 28단계에도 같은 함수 호출을 반영하고 오버레이 모의 실행을 마쳤으며(B37), 실제 25→28 재빌드로 기존 루트에 반영해야 이 검사가 통과한다.
 
   실기에는 배포했고 격리 `xfconfd`와 Xfce X11 세션 자동 실행을 확인했으나, B35에서 `xfce4-pulseaudio-plugin`이 미설정 시 스스로 `true`를 저장해 도구가 늦게 뜨면 `true`로 남는 경합 결함(P1)을 발견했다(기본 패널 첫 로그인은 C32의 `66gbgo-xfce-panel` 사전 `false` 배치로 해소했고, 사용자가 기존 패널에 플러그인을 직접 추가한 경우 플러그인이 저장한 `true`와 사용자 선택을 구별하지 못하는 한계는 남는다).
 
@@ -260,10 +260,10 @@ Debian 13 arm64에서 LightDM과 Xfce 4.20의 **Xorg 세션**을 먼저 시험�
 
   2027-01-02 실기에서 첫 로그인 `plugin-19=pulseaudio` 실행·재로그인 유지(B33)와 기존 `~/.config/xfce4` 폴더+파일 보존(B34 격리 홈·B35 실제 로그인)을 확인했고, B35에서 발견된 단축키 시작 순서 경합(P1)을 C32에서 `triggerhappy`+`gbgo-volume` 활성 시 `66gbgo-xfce-panel`이 `enable-keyboard-shortcuts=false`를 미리 넣도록 수정한 뒤 A31 중복 치환 방지·시스템 서비스 조회 검증을 거쳐 B36에서 최신 훅을 배포·반복 첫 로그인 3회 모두 `false`(플러그인/키 도구 선후 무관)·일반 사용자 `triggerhappy` 조회 active·X11/`FD618`·`fcitx5` 1개·실패 유닛 0을 확인했다. 다만 첫 로그인 시점에 `triggerhappy`가 아직 시작되지 않은 경우의 경합은 남을 수 있어 그래픽 로그인 기본 전환 시 재확인해야 한다.
 
-  비공개 28단계에 `install_xfce_panel`을 반영해야 하며, 실제 화면 음량 아이콘 표시·클릭/스크롤·물리 키 중복 없음·소리 듣기는 남아 있다. 기존 패널에 플러그인을 수동 추가했거나 이전 훅에서 `true`가 저장된 사용자는 패널의 PulseAudio 플러그인 설정에서 음량 단축키를 직접 꺼야 한다. greeter 배경용 `desktop-base`, 접근성용 `at-spi2-core`, 음량 알림용 `xfce4-notifyd` 추가 여부는 아직 정하지 않았다.
+  비공개 28단계에도 `install_xfce_panel`을 반영하고 오버레이 모의 실행을 마쳤으나(B37), 실제 25→28 재빌드로 기존 루트에 반영해야 이 검사가 통과한다. 실제 화면 음량 아이콘 표시·클릭/스크롤·물리 키 중복 없음·소리 듣기는 남아 있다. 기존 패널에 플러그인을 수동 추가했거나 이전 훅에서 `true`가 저장된 사용자는 패널의 PulseAudio 플러그인 설정에서 음량 단축키를 직접 꺼야 한다. greeter 배경용 `desktop-base`, 접근성용 `at-spi2-core`, 음량 알림용 `xfce4-notifyd` 추가 여부는 아직 정하지 않았다.
 - **LTE 상태 도구 이력 요약·누적 실기 확인** — 확장 [`gbgo-lte-status`](livebuild/files/gbgo-lte-status)의 이번 부팅 이력 요약(B26), `--save`·`gbgo-lte-history.service`·`gbgo-lte-history.timer` 배포(enabled·active)와 첫 기록·중복 방지(B27, root `0600` `/var/log/gbgo/lte-history.tsv`, 게시 두 파일 합 최대 128 KiB·임시 파일 별도, 같은 부팅에서 저널이 밀려나도 기록한 오류를 유지하며 오래 켠 부팅의 횟수는 최솟값, 잘못된 기존 파일은 자동 회전하지 않고 저장 중단), 저장 이력 조회(`--saved`·권한별 조회·15분 자동 실행 1회)(B28), 그리고 조회 권한·중복 태그 처리(A27)·회전본(`.1`) 합산 조회(C28)·공유/배타 최대 3초 대기 잠금과 성공 후 출력(A28·B29)을 반영한 최신 버전의 노트북 배포, 권한별 종료 코드(일반 사용자 1·root `--saved` 0), 식별자 0건·5자리 숫자/IP/MAC 미출력, 수동 실행 1행 유지, 타이머 enabled·active, 경합 대기/3초 초과 시 종료 코드 1(B29)을 실기에서 확인했다.
 
-  새 도구로 도는 15분 자동 실행 1회는 B30(23:35:29 성공), 재부팅 뒤 타이머 자동 시작(부팅 125.9초)·이전 행 유지·2부팅 누적·root `--saved` 2부팅/일반 사용자 권한 없음·식별자 0건은 B32에서 확인했고, 실제 회전과 회전본 합산·여러 부팅 조건 비교, 그리고 비공개 28단계의 `install_lte_history "$R"` 반영은 남아 있다.
+  새 도구로 도는 15분 자동 실행 1회는 B30(23:35:29 성공), 재부팅 뒤 타이머 자동 시작(부팅 125.9초)·이전 행 유지·2부팅 누적·root `--saved` 2부팅/일반 사용자 권한 없음·식별자 0건은 B32에서 확인했고, 실제 회전과 회전본 합산·여러 부팅 조건 비교가 남아 있다. 비공개 28단계의 `install_lte_history "$R"` 반영과 오버레이 모의 실행은 마쳤고(B37), 실제 25→28 재빌드로 기존 루트에 반영해야 이 검사가 통과한다.
 - **부팅·절전 최적화 보류 (`fw_devlink.sync_state=timeout`)** — 기본 `deferred_probe_timeout`(10초)이 `gbgo-modload`의 `msm`(~29초)보다 먼저 만료되어 공급자 `sync_state()`가 조기 실행될 위험이 있으므로 기본 cmdline과 DTS는 바꾸지 않는다. 실기에서 현재 기본 부팅의 `s2idle` 배터리 소모(mA)와 `dmesg`의 `sync_state() pending` 로그를 기록하고, 1회 부팅 GRUB 편집으로 `fw_devlink.sync_state=timeout deferred_probe_timeout=120` 조합을 시험한다. 브리지 IRQ GPIO 11은 기본 DTS에서 이미 제외되어 있다.
 - **영상 하드웨어 디코딩** — DTS `&venus`(`qcvss7180.mbn`)와 `CONFIG_VIDEO_QCOM_VENUS=m`·`verify-rootfs.sh` 개방 검사는 준비되어 있다. 실기에서 펌웨어 존재, `venus_dec` 적재, `v4l2-ctl --list-devices`, 선택 패키지(`ffmpeg`/`mpv` V4L2 M2M)와 Chromium `chrome://gpu`를 확인한다. Debian 13 기본 저장소에는 Venus용 VA-API 브리지가 없다.
 - **USB QMP PHY 전원** — [기본 DTS](dts/sc7180-samsung-galaxy-book-go-lte.dts)의 `&usb_1_qmpphy`는 Linux 6.12의 SC7180 Aspire 1·IDP와 같이 `vdda-phy-supply`에 `vreg_l3c_1p2`, `vdda-pll-supply`에 `vreg_l4a_0p8`을 지정한다. 이후 [Qualcomm for-next의 같은 보드들](https://git.kernel.org/pub/scm/linux/kernel/git/qcom/linux.git/tree/arch/arm64/boot/dts/qcom?id=fe13a9e3e62e03e2d6daa2754c77a6377b1b12da)은 두 전원 참조가 반대다. 이 기기에서 전원 연결과 USB 3 동작을 확인하기 전까지 변경을 보류한다.

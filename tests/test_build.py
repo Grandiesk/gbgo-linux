@@ -1408,6 +1408,146 @@ class Verify(Base):
         # 만족하는 항목 하나만 남기면 성공이어야 한다.
         self.assertOk(run(keep_checks('부팅 지뢰')))
 
+    def test_boot_mines_and_root_symlinks(self):
+        make_rootfs()
+        # 1) 부팅 지뢰 제거: 비활성 유닛 파일은 허용, 절대·상대·일반 파일·다른 wants/requires 활성 항목은 모두 거부
+        verify = keep_checks('부팅 지뢰')
+        etc = R / 'etc/systemd/system'
+        etc.mkdir(parents=True, exist_ok=True)
+        for unit in ('gbgo-netcheck.timer', 'gbgo-livelog.service', 'gbgo-diag.timer'):
+            (etc / unit).write_text('[Unit]\n')
+        self.assertOk(run(verify))
+        mine_paths = (
+            (etc / 'timers.target.wants/gbgo-netcheck.timer', '/etc/systemd/system/gbgo-netcheck.timer', '../gbgo-netcheck.timer'),
+            (etc / 'sysinit.target.wants/gbgo-livelog.service', '/etc/systemd/system/gbgo-livelog.service', '../gbgo-livelog.service'),
+            (etc / 'timers.target.wants/gbgo-diag.timer', '/etc/systemd/system/gbgo-diag.timer', '../gbgo-diag.timer'),
+        )
+        for link, abs_missing, rel_target in mine_paths:
+            link.parent.mkdir(parents=True, exist_ok=True)
+            for kind, target in (('abs-missing-on-host', abs_missing),
+                                 ('abs-exists-on-host', '/bin/sh'),
+                                 ('relative', rel_target),
+                                 ('regular', None)):
+                with self.subTest(mine=link.name, kind=kind):
+                    if target is None:
+                        link.write_text('[Unit]\n')
+                    else:
+                        link.symlink_to(target)
+                    self.assertFails(run(verify))
+                    link.unlink()
+        self.assertOk(run(verify))
+        # 다른 wants/requires 디렉터리나 /usr/lib/systemd/system 아래 활성 링크도 거부한다.
+        for extra in (
+            etc / 'multi-user.target.wants/gbgo-livelog.service',
+            etc / 'timers.target.requires/gbgo-diag.timer',
+            R / 'usr/lib/systemd/system/timers.target.wants/gbgo-netcheck.timer',
+        ):
+            with self.subTest(extra=str(extra.relative_to(R))):
+                extra.parent.mkdir(parents=True, exist_ok=True)
+                extra.symlink_to('/etc/systemd/system/' + extra.name)
+                self.assertFails(run(verify))
+                extra.unlink()
+        # systemd 디렉터리 자체가 루트 밖(호스트)을 가리키는 링크면 거부한다.
+        lib_escape = R / 'lib/systemd/system'
+        lib_escape.parent.mkdir(parents=True, exist_ok=True)
+        lib_escape.symlink_to('/usr/lib/systemd/system')
+        self.assertFails(run(verify))
+        lib_escape.unlink()
+        # Debian merged-/usr 처럼 루트 내부를 가리키는 상대 링크는 허용한다.
+        lib_escape.symlink_to('../../usr/lib/systemd/system')
+        self.assertOk(run(verify))
+        lib_escape.unlink()
+
+        # 2) venus 비디오디코더 개방: 파일 부재·심볼릭 링크·blacklist 포함은 모두 거부
+        (SRC / 'scripts/verify-rootfs.sh').write_bytes((hostns.TREE / 'scripts/verify-rootfs.sh').read_bytes())
+        v_venus = keep_checks('venus 비디오디코더')
+        self.assertFails(run(v_venus))
+        staged = R / 'etc/modprobe.d/gbgo-staged.conf'
+        staged.parent.mkdir(parents=True, exist_ok=True)
+        host_ok = MOCK / 'staged-ok.conf'
+        host_ok.write_text('blacklist msm\n')
+        staged.symlink_to(host_ok)
+        self.assertFails(run(v_venus))
+        staged.unlink()
+        staged.write_text('blacklist venus_core\n')
+        self.assertFails(run(v_venus))
+        staged.write_text('blacklist msm\n')
+        self.assertOk(run(v_venus))
+
+        # 3) 호스트 원본을 가리키는 절대 심볼릭 링크를 cmp 검사가 통과시키면 안 된다.
+        (SRC / 'scripts/verify-rootfs.sh').write_bytes((hostns.TREE / 'scripts/verify-rootfs.sh').read_bytes())
+        v_tools = keep_checks('ESP 읽기 전용 도구', '커널 고정 도구', 'LTE 상태 도구', 'CRD 전용 설정')
+        (R / 'usr/bin').mkdir(parents=True, exist_ok=True)
+        write_exe(R / 'usr/bin/python3', '#!/bin/sh\nexit 0\n')
+        tool_pairs = (
+            (R / 'usr/local/sbin/gbgo-sync-esp', LB / 'files/gbgo-sync-esp.example', 0o755),
+            (R / 'usr/local/sbin/gbgo-pe-strip', LB / 'pe-strip-sig.py', 0o644),
+            (R / 'usr/local/sbin/gbgo-kernel-hold', LB / 'files/gbgo-kernel-hold', 0o755),
+            (R / 'usr/local/bin/gbgo-lte-status', LB / 'files/gbgo-lte-status', 0o755),
+            (R / 'usr/local/share/gbgo/labwc-crd.xml', LB / 'files/gbgo-crd-labwc.xml', 0o644),
+        )
+        for dst, src, mode in tool_pairs:
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            dst.write_bytes(src.read_bytes())
+            dst.chmod(mode)
+        self.assertOk(run(v_tools))
+        for dst, src, mode in tool_pairs:
+            with self.subTest(tool_symlink=dst.name):
+                dst.unlink()
+                dst.symlink_to(src)
+                self.assertFails(run(v_tools))
+                dst.unlink()
+                dst.write_bytes(src.read_bytes())
+                dst.chmod(mode)
+        self.assertOk(run(v_tools))
+
+        # 4) Xfce 부분 설치 트리거는 끊어진 절대 링크에도 반응해 실패해야 하고, 로그인 설정 링크도 거부한다.
+        (SRC / 'scripts/verify-rootfs.sh').write_bytes((hostns.TREE / 'scripts/verify-rootfs.sh').read_bytes())
+        v_xfce = keep_checks('Xfce 로그인 설정')
+        self.assertOk(run(v_xfce))
+        seat = R / SEAT
+        seat.parent.mkdir(parents=True, exist_ok=True)
+        seat.symlink_to('/nonexistent/on/host/90-gbgo-xfce.conf')
+        self.assertFails(run(v_xfce))
+        seat.unlink()
+        seat.symlink_to(LB / 'files/90-gbgo-xfce.conf')
+        self.assertFails(run(v_xfce))
+        seat.unlink()
+        seat.write_bytes((LB / 'files/90-gbgo-xfce.conf').read_bytes())
+        self.assertOk(run(v_xfce))
+
+        # 5) 덮개 단독 검사는 드롭인 디렉터리의 절대 심볼릭 링크를 거부하고 /dev/null 마스크만 허용한다.
+        (SRC / 'scripts/verify-rootfs.sh').write_bytes((hostns.TREE / 'scripts/verify-rootfs.sh').read_bytes())
+        v_lid = keep_checks('덮개')
+        lid = R / LID
+        lid.parent.mkdir(parents=True, exist_ok=True)
+        lid.write_text(LID_POLICY)
+        self.assertOk(run(v_lid))
+        for bad_link in (lid.parent / 'zz-abs.conf', R / 'etc/triggerhappy/triggers.d/zz-abs.conf'):
+            with self.subTest(lid_link=bad_link.name):
+                bad_link.parent.mkdir(parents=True, exist_ok=True)
+                bad_link.symlink_to('/etc/does-not-exist-on-host.conf')
+                self.assertFails(run(v_lid))
+                bad_link.unlink()
+        mask_link = lid.parent / '00-masked.conf'
+        mask_link.symlink_to('/dev/null')
+        self.assertOk(run(v_lid))
+        mask_link.unlink()
+
+        # 6) BT 비활성 검사는 루트 밖(호스트)을 가리키는 systemd 디렉터리 링크를 거부한다.
+        (SRC / 'scripts/verify-rootfs.sh').write_bytes((hostns.TREE / 'scripts/verify-rootfs.sh').read_bytes())
+        v_bt = keep_checks('BT 주소 도구')
+        install_bt = MOCK / 'install-bt-for-symlink'
+        install_bt.write_text(f'set -eu\n. {LB}/build-lib.sh\ninstall_bt_addr {R}\n')
+        self.assertOk(run(install_bt))
+        self.assertOk(run(v_bt))
+        lib_escape.symlink_to('/usr/lib/systemd/system')
+        self.assertFails(run(v_bt))
+        lib_escape.unlink()
+        lib_escape.symlink_to('../../usr/lib/systemd/system')
+        self.assertOk(run(v_bt))
+        lib_escape.unlink()
+
 
 if __name__ == '__main__':
     hostns.enter()

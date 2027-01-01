@@ -29,7 +29,9 @@ GBGO_SNAPSHOT=20261213T000000Z sh livebuild/10-rootfs.sh.example
 
 키가 든 2026-12-12 산출물은 배포하지 않는다.
 
-또한 27단계가 설치하는 `gbgo-lte-status`가 기존 루트에 없으면 비공개 28단계에 설치를 넣거나 27단계를 다시 돌리기 전에는 `verify-rootfs.sh`의 `LTE 상태 도구` 검사에서 멈춘다.
+또한 27단계와 비공개 28단계가 모두 `/usr/local/bin/gbgo-lte-status`를 설치한다(B37). 기존 루트에 반영하려면 비공개 25→28을 실제로 다시 실행해야 하며, 28단계만 실행해도 이번에 동기화한 파일은 덮인다. 27단계는 다시 돌리면 커널이 새 판으로 올라갈 수 있으므로 ESP 커널과 함께 바꿀 때만 실행한다. 이 PC의 WSL은 E: 자동 마운트가 꺼져 있어 `/mnt/e`를 마운트해야 한다.
+
+2027-01-02 비공개 27·28단계 스크립트와 25단계 `gbgo-modload` 원본은 공개 `build-lib.sh` 함수로 동기화했고, 공개 파일 29개가 `cmp`로 일치하며 원본 8개는 `backup-20270102`에 백업했다. 오버레이 모의 실행은 25단계 1회·28단계 2회 모두 종료 코드 0이었고 공개 `verify-rootfs.sh` 실패는 22개에서 9개로 줄었다. 실제 apt·DKMS·initramfs·이미지 생성과 새 이미지 부팅은 미확인이다. 남은 공개 검사 실패 9개는 SSH 호스트 키·`gbgo-diag` 마스킹·`venus_core` 차단·zram·키보드 규칙·데스크톱 구성·ps8743 DKMS·ESP 기본 항목·내장 ESP 패키지 해시다. 비공개 `tmp/verify-rootfs.sh`는 옛 `HandleLidSwitch=ignore`를 기대하므로 28단계 반영 뒤 `덮개 무시`가 실패한다.
 
 `rebuild-all`은 이미지, 압축본, 기록과 내장 ESP 패키지를 `out/.unverified`에 만든다(`GBGO_OUT` 전달을 사용하므로 공개 `rebuild-all`과 `GBGO_OUT`을 지원하지 않는 비공개 30·40단계를 섞어 쓰지 않는다).
 

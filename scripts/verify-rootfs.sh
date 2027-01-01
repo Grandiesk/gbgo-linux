@@ -46,14 +46,15 @@ check_xfce_panel_file() {
   [ -f "$3" ] && [ "$(realpath -e "$3")" = "$3" ] && [ "$(stat -c '%u:%g:%a' "$3")" = "0:0:$1" ] &&
     cmp -- "$2" "$3"
 }
+entry_exists() { [ -e "$1" ] || [ -L "$1" ]; }
 # 30단계와 40단계 사이에 환경변수가 사라져도 부분 설치를 검사한다.
-if [ "${GBGO_XFCE:-0}" = 1 ] || [ -e "$R/$XFCE_KEYS" ] || [ -e "$R/$XFCE_AUTOSTART" ] ||
-   [ -e "$R/usr/local/share/gbgo/xfce4/xfce4-panel.xml" ] ||
-   [ -e "$R/etc/X11/Xsession.d/66gbgo-xfce-panel" ] ||
-   [ -e "$R/$XFCE_CONF" ] || [ -e "$R/usr/sbin/lightdm" ] ||
-   [ -e "$R/usr/share/xsessions/xfce.desktop" ] || grep -Eq '^Package: (lightdm|xfce4-session)$' "$R/var/lib/dpkg/status"; then
+if [ "${GBGO_XFCE:-0}" = 1 ] || entry_exists "$R/$XFCE_KEYS" || entry_exists "$R/$XFCE_AUTOSTART" ||
+   entry_exists "$R/usr/local/share/gbgo/xfce4/xfce4-panel.xml" ||
+   entry_exists "$R/etc/X11/Xsession.d/66gbgo-xfce-panel" ||
+   entry_exists "$R/$XFCE_CONF" || entry_exists "$R/usr/sbin/lightdm" ||
+   entry_exists "$R/usr/share/xsessions/xfce.desktop" || grep -Eq '^Package: (lightdm|xfce4-session)$' "$R/var/lib/dpkg/status"; then
   chk "Xfce CUI 기본" '[ -L "$R/etc/systemd/system/default.target" ] && [ "$(systemctl --root="$R" get-default)" = multi-user.target ]'
-  chk "Xfce 로그인 설정" 'cmp /opt/gbgo-remote/livebuild/files/90-gbgo-xfce.conf "$R/$XFCE_CONF"'
+  chk "Xfce 로그인 설정" '[ -f "$R/$XFCE_CONF" ] && [ ! -L "$R/$XFCE_CONF" ] && cmp /opt/gbgo-remote/livebuild/files/90-gbgo-xfce.conf "$R/$XFCE_CONF"'
   chk "Xfce 키 기본값" 'check_xfce_keys'
   chk "Xfce 기본 패널(PulseAudio)" 'xfce_panel_files check_xfce_panel_file "$R"'
   chk "Xfce 패키지" "xfce_packages"
@@ -89,12 +90,29 @@ modload_order() { # $1=gbgo-modload
 # 28-xfce 가 강제로 꺼지면 남는다. 그대로 배포하면 기기에서 패키지를 설치해도 서비스가 시작되지 않는다.
 chk "서비스 시작 차단 없음" "[ ! -e $R/usr/sbin/policy-rc.d ] && [ ! -L $R/usr/sbin/policy-rc.d ]"
 chk "SSH 호스트 키 제거" "no_host_keys $R"
-chk "부팅 지뢰 제거(netcheck/livelog/diag자동)" "! [ -e $R/etc/systemd/system/timers.target.wants/gbgo-netcheck.timer ] && ! [ -e $R/etc/systemd/system/sysinit.target.wants/gbgo-livelog.service ] && ! [ -e $R/etc/systemd/system/timers.target.wants/gbgo-diag.timer ]"
+# 절대 경로 활성 링크는 호스트에서 대상이 없어 -e 만 쓰면 통과(오탐)하므로 -L 과 루트 내부 wants/requires 를 함께 검사한다.
+no_boot_mines() {
+  for p in \
+    "$R/etc/systemd/system/timers.target.wants/gbgo-netcheck.timer" \
+    "$R/etc/systemd/system/sysinit.target.wants/gbgo-livelog.service" \
+    "$R/etc/systemd/system/timers.target.wants/gbgo-diag.timer"; do
+    [ ! -e "$p" ] && [ ! -L "$p" ] || return 1
+  done
+  for d in "$R/etc/systemd/system" "$R/usr/lib/systemd/system" "$R/lib/systemd/system"; do
+    [ -d "$d" ] || [ -L "$d" ] || continue
+    case "$(realpath -e "$d" 2>/dev/null)" in "$R"/*) ;; *) return 1 ;; esac
+    found=$(find "$d" -maxdepth 2 \
+      \( -name 'gbgo-netcheck.timer' -o -name 'gbgo-livelog.service' -o -name 'gbgo-diag.timer' \) \
+      \( -path '*.wants/*' -o -path '*.requires/*' \) -print) || return 1
+    [ -z "$found" ] || return 1
+  done
+}
+chk "부팅 지뢰 제거(netcheck/livelog/diag자동)" "no_boot_mines"
 chk "gbgo-diag IMEI 마스킹"     "grep -q '<REDACTED>' $R/usr/local/sbin/gbgo-diag"
-chk "venus 비디오디코더 개방"   "! grep -q 'blacklist venus_core' $R/etc/modprobe.d/gbgo-staged.conf"
+chk "venus 비디오디코더 개방"   "[ -f $R/etc/modprobe.d/gbgo-staged.conf ] && [ ! -L $R/etc/modprobe.d/gbgo-staged.conf ] && ! grep -q 'blacklist venus_core' $R/etc/modprobe.d/gbgo-staged.conf"
 chk "zram 압축 스왑 설정"       "[ -f $R/etc/systemd/zram-generator.conf ] && grep -q 'zstd' $R/etc/systemd/zram-generator.conf"
 chk "Wayland/X11 키보드 규칙"   "[ -f $R/etc/udev/rules.d/61-gbgo-keyboard.rules ] && [ -f $R/etc/X11/xorg.conf.d/52-keyboard.conf ]"
-chk "CRD 전용 설정" "cmp /opt/gbgo-remote/livebuild/files/gbgo-crd-labwc.xml $R/usr/local/share/gbgo/labwc-crd.xml && [ -x $R/usr/bin/python3 ]"
+chk "CRD 전용 설정" "[ -f $R/usr/local/share/gbgo/labwc-crd.xml ] && [ ! -L $R/usr/local/share/gbgo/labwc-crd.xml ] && cmp /opt/gbgo-remote/livebuild/files/gbgo-crd-labwc.xml $R/usr/local/share/gbgo/labwc-crd.xml && [ -x $R/usr/bin/python3 ]"
 check_preload_file() {
   [ -f "$3" ] && [ ! -L "$3" ] && [ "$(stat -c '%u:%g:%a' "$3")" = "0:0:$1" ] && cmp "$2" "$3"
 }
@@ -113,7 +131,8 @@ check_bt_addr_file() {
 }
 bt_addr_disabled() {
   for d in "$R/etc/systemd/system" "$R/usr/lib/systemd/system" "$R/lib/systemd/system"; do
-    [ -d "$d" ] || continue
+    [ -d "$d" ] || [ -L "$d" ] || continue
+    case "$(realpath -e "$d" 2>/dev/null)" in "$R"/*) ;; *) return 1 ;; esac
     found=$(find "$d" -maxdepth 2 -name 'gbgo-bt-addr.service' \( -path '*.wants/*' -o -path '*.requires/*' \) -print) || return 1
     [ -z "$found" ] || return 1
   done
@@ -143,7 +162,7 @@ chk "modload: alsa" "[ -f $modload ] && [ -x $modload ] && [ ! -L $modload ] && 
 chk "LTE 모듈 순서"            "[ -x $R/usr/local/sbin/gbgo-modload ] && modload_order $R/usr/local/sbin/gbgo-modload && ( for m in msm rmtfs_mem ipa qcom_q6v5_pas; do grep -qx \"blacklist \$m\" $R/etc/modprobe.d/gbgo-staged.conf || exit 1; done )"
 chk "LTE 펌웨어"               "[ -s $R/lib/firmware/qcom/sc7180/samsung/galaxy-book-go-lte/qcmpss7180_BTU.mbn ] && [ -s $R/lib/firmware/qcom/sc7180/samsung/galaxy-book-go-lte/ipa_fws.elf ]"
 chk "LTE 서비스 활성"          "enabled $R qrtr-ns tqftpserv rmtfs ModemManager NetworkManager gbgo-modload"
-chk "LTE 상태 도구"            "[ -x $R/usr/local/bin/gbgo-lte-status ] && cmp /opt/gbgo-remote/livebuild/files/gbgo-lte-status $R/usr/local/bin/gbgo-lte-status"
+chk "LTE 상태 도구"            "[ -f $R/usr/local/bin/gbgo-lte-status ] && [ ! -L $R/usr/local/bin/gbgo-lte-status ] && [ -x $R/usr/local/bin/gbgo-lte-status ] && cmp /opt/gbgo-remote/livebuild/files/gbgo-lte-status $R/usr/local/bin/gbgo-lte-status"
 check_lte_history_file() {
   [ -f "$3" ] && [ "$(realpath -e "$3")" = "$3" ] && [ "$(stat -c '%u:%g:%a' "$3")" = "0:0:$1" ] && cmp -s "$2" "$3"
 }
@@ -159,9 +178,15 @@ lid_conf=$R/etc/systemd/logind.conf.d/gbgo-lid.conf
 chk "덮개 절전(logind)"        "[ -f $lid_conf ] && [ ! -L $lid_conf ] && cmp /opt/gbgo-remote/livebuild/files/gbgo-lid.conf $lid_conf"
 # 같은 항목을 정하는 다른 logind 설정과, 덮개 이벤트를 따로 처리하는 triggerhappy 규칙이 없어야 logind 만 처리한다.
 lid_alone() {
-  [ -z "$(grep -RlsE '^[[:space:]]*HandleLidSwitch' "$R/etc/systemd/logind.conf" "$R/etc/systemd/logind.conf.d" \
+  for p in "$R/etc/systemd/logind.conf" "$R/etc/systemd/logind.conf.d" \
+    "$R/usr/lib/systemd/logind.conf" "$R/usr/lib/systemd/logind.conf.d" \
+    "$R/usr/local/lib/systemd/logind.conf.d" "$R/etc/triggerhappy/triggers.d"; do
+    [ -e "$p" ] || [ -L "$p" ] || continue
+    [ -z "$(find "$p" -type l ! -lname /dev/null -print)" ] || return 1
+  done
+  [ -z "$(grep -rlsE '^[[:space:]]*HandleLidSwitch' "$R/etc/systemd/logind.conf" "$R/etc/systemd/logind.conf.d" \
     "$R/usr/lib/systemd/logind.conf" "$R/usr/lib/systemd/logind.conf.d" "$R/usr/local/lib/systemd/logind.conf.d" | grep -vxF "$lid_conf")" ] &&
-    ! grep -RqsE '^[[:space:]]*SW_LID' "$R/etc/triggerhappy/triggers.d"
+    ! grep -rqsE '^[[:space:]]*SW_LID' "$R/etc/triggerhappy/triggers.d"
 }
 chk "덮개 처리 logind 단독"    "lid_alone"
 chk "pd-mapper mask"           "[ \"\$(readlink $R/etc/systemd/system/pd-mapper.service)\" = /dev/null ]"
@@ -176,8 +201,8 @@ H=$R/etc/initramfs/post-update.d/99-gbgo-esp
 S=$R/usr/local/sbin
 chk "커널 헤더" "grep -A2 '^Package: linux-headers-arm64$' $R/var/lib/dpkg/status | grep -Eq '(install|hold) ok installed'"
 chk "ESP 알림 훅" "[ -f $H ] && [ ! -L $H ] && [ -x $H ] && cmp $LB/files/gbgo-esp-hook $H"
-chk "ESP 읽기 전용 도구" "[ -x $S/gbgo-sync-esp ] && cmp $LB/files/gbgo-sync-esp.example $S/gbgo-sync-esp && cmp $LB/pe-strip-sig.py $S/gbgo-pe-strip"
-chk "커널 고정 도구" "[ -x $S/gbgo-kernel-hold ] && cmp $LB/files/gbgo-kernel-hold $S/gbgo-kernel-hold"
+chk "ESP 읽기 전용 도구" "[ -f $S/gbgo-sync-esp ] && [ ! -L $S/gbgo-sync-esp ] && [ -x $S/gbgo-sync-esp ] && cmp $LB/files/gbgo-sync-esp.example $S/gbgo-sync-esp && [ -f $S/gbgo-pe-strip ] && [ ! -L $S/gbgo-pe-strip ] && cmp $LB/pe-strip-sig.py $S/gbgo-pe-strip"
+chk "커널 고정 도구" "[ -f $S/gbgo-kernel-hold ] && [ ! -L $S/gbgo-kernel-hold ] && [ -x $S/gbgo-kernel-hold ] && cmp $LB/files/gbgo-kernel-hold $S/gbgo-kernel-hold"
 chk "커널 버전 고정"            "( for p in linux-image-arm64 linux-headers-arm64; do grep -A2 \"^Package: \$p\$\" $R/var/lib/dpkg/status | grep -q 'hold ok installed' || exit 1; done )"
 if [ "${1:-}" != --usb-image ]; then
   chk "내장ESP 패키지 해시"      "[ -s $O/loader-id ] && cd $O/.. && sha256sum -c --quiet SHA256SUMS"
