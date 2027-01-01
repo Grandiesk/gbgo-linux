@@ -12,7 +12,7 @@ Windows의 1회 부팅 항목에서 내장 ESP의 GRUB을 시작한다. GRUB은 
 | --- | --- |
 | 기존 실기 기록 | Debian `7.3.4+deb13-arm64`에서 USB 부팅, BQ25710·PS8743·S2MM005 DKMS 모듈, BQ25710 워치독 175초 설정·되읽기(`0xe70e`) 및 `charge_limit` 전환(100→충전, 85→정지), PS8743 시험 DTB 1회 부팅(USB 루트 유지, 칩 ID `0x87`/`0x41`, 모드 `0xba`/`0xbe`/`0xab` 되읽기·100회 전환, `s2mm005` 연동), `gbgo-powerlog` 충전기 미등록 시 빈칸 기록, labwc, 한글 입력과 덮개 소등을 확인했다. 브라우저는 USB 쓰기를 줄이기 위해 RAM 프로필을 쓴다. 새 북마크 등 일부 데이터는 재부팅 시 사라질 수 있다. |
 | [2026-12-13 보관 이미지](docs/build-record.md#보관-이미지의-패키지-버전) | 원본과 gzip 해제본은 모두 5,743,050,752바이트이며 기록한 SHA-256과 일치했다. 과거의 26개 점검 통과 기록은 현재 공개본에서 재실행한 결과가 아니다. |
-| 시험 단계 | Linux `7.4-rc5` 기반 커스텀 커널의 initrd 없는 부팅, S2MM005 실기 인터럽트 처리·IRQ 요청 실패 폴백·케이블 연결/분리·방향 전환, PS8743 양방향 SuperSpeed 연결·물리적 배선 포트·`s2mm005` REVERSE 연동·절전 복귀(DP·액세서리는 포트 드라이버 부재로 미시험), 사용자 공간 스크립트(밝기·Fn+F9 연타·덮개·`desktop`/`crd`·브라우저 프로필 보존·30초 preload 상한) 및 CRD 전체 화면 `Alt+Tab`·`Alt+F4`·CUI 복귀·`gbgo-desktop` 비회귀(headless 실행만 확인), BQ25710 어댑터 연결·분리·히스테리시스·워치독 만료·I2C 오류 경로 및 재부팅 자동 적재, 모뎀 초기화 오류(`DOG detects stalled initialization`) 원인·빈도, LTE 망 등록 및 화면·USB-C 관련 GPIO 충돌 여부는 추가 실기 검증이 필요하다. |
+| 시험 단계 | Linux `7.4-rc5` 기반 커스텀 커널의 initrd 없는 부팅, S2MM005 실기 인터럽트 처리·IRQ 요청 실패 폴백·케이블 연결/분리·방향 전환, PS8743 양방향 SuperSpeed 연결·물리적 배선 포트·`s2mm005` REVERSE 연동·절전 복귀(DP·액세서리는 포트 드라이버 부재로 미시험), 사용자 공간 스크립트(밝기·Fn+F9 연타·덮개·`desktop`/`crd`·브라우저 프로필 보존·30초 preload 상한) 및 CRD 전체 화면 `Alt+Tab`·`Alt+F4`·CUI 복귀·`gbgo-desktop` 비회귀(headless 실행만 확인), BQ25710 어댑터 연결·분리·히스테리시스·워치독 만료·I2C 오류 경로 및 재부팅 자동 적재, 모뎀 초기화 오류(`DOG detects stalled initialization`) 원인·빈도, `gbgo-lte-status` 실기 실행 및 LTE 망 등록·데이터 연결·재연결, 화면·USB-C 관련 GPIO 충돌 여부는 추가 실기 검증이 필요하다. |
 
 ## 소스 구성
 

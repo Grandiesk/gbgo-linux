@@ -13,6 +13,7 @@ SETUP, COMMON, RESTORE = (LB + f'{n}.ps1.example' for n in ('setup-onetime-boot'
 FLASH = LB + 'laptop-flash-and-boot.ps1.example'
 GRUB, SYNC, HOLD = LB + 'files/grub-pair.cfg', LB + 'files/gbgo-sync-esp.example', LB + 'files/gbgo-kernel-hold'
 PS = 'drivers/ps8743/ps8743_mux.c'
+LTE = LB + 'files/gbgo-lte-status'
 BQ, S2, PLOG = 'drivers/bq25710/bq25710_charger.c', 'drivers/s2mm005/s2mm005_pd.c', LB + 'files/gbgo-powerlog'
 
 # 이름, 파일, 원래 코드, 결함, 시험 묶음, 출력에 있어야 할 말(다른 이유로 실패한 것을 걸러낸다)
@@ -74,6 +75,15 @@ MUTANTS = [
     ('호스트 키가 든 루트로 이미지 생성', LB + '30-image.sh', 'no_host_keys "$R" ||', 'true ||', 'build', 'test_host_key_stops_image'),
     ('직접 실행한 30단계가 루트 검증 실패 무시', LB + '30-image.sh', 'sh "$SRC/scripts/verify-rootfs.sh" --usb-image', 'sh "$SRC/scripts/verify-rootfs.sh" --usb-image || true', 'build', 'test_direct_verify_failure_keeps_outputs'),
     ('기록을 만들기 전에 이전 해시를 지움', LB + '30-image.sh', 'record_packages "$R" "$OUT/gbgo-live.packages.tsv.tmp"\n', 'rm -f "$OUT/gbgo-live.img.sha256"\nrecord_packages "$R" "$OUT/gbgo-live.packages.tsv.tmp"\n', 'build', 'test_record_failure_keeps_outputs'),
+    # LTE 상태 도구와 루트 검사
+    ('모르는 모뎀 상태를 그대로 출력', LTE, 'unread "모뎀 상태 (모르는 값)"', 'unread "모뎀 상태 ($v)"', 'userspace', 'test_unknown_values_are_hidden'),
+    ('실패한 명령의 오류문을 출력', LTE, 'timeout 20 "$@" 2>/dev/null', 'timeout 20 "$@"', 'userspace', 'test_unknown_values_are_hidden'),
+    ('명령 실패를 연결 안 됨으로 처리', LTE, '*) unread "$item ($1 종료 코드 $rc)" ;;', '*) off "$item 없음" ;;', 'userspace', 'test_command_failures'),
+    ('MAC 이 든 인터페이스 이름 출력', LTE, '있음 (이름 생략)', '$iface', 'userspace', 'test_interface_name_with_mac'),
+    ('다른 인터페이스 우선을 놓침', LTE, '(other && b <= a)', '(0)', 'userspace', 'test_routes'),
+    ('모듈 순서 검사에서 주석을 호출로 인정', 'scripts/verify-rootfs.sh', 's/^[[:space:]]*#.*//; ', 's/^[[:space:]]*# //; ', 'build', "test_modload_order"),
+    ('모듈 이름이 있기만 하면 통과', 'scripts/verify-rootfs.sh', '[ "$mo" = "msm rmtfs_mem ipa qcom_q6v5_pas " ]', 'case "$mo" in *ipa*) ;; *) return 1 ;; esac', 'build', 'test_modload_order'),
+    ('마스크된 서비스를 활성으로 인정', 'scripts/verify-rootfs.sh', ' && [ "$(readlink "$en_r/etc/systemd/system/$en_s.service")" != /dev/null ]', '', 'build', 'test_lte_services'),
     # 드라이버와 전원 기록
     ('IRQ 복구 작업이 한 번만 실행됨', S2, 'if (!ok || !chip->irq_requested)\n\t\ts2mm005_schedule(chip);\n}', 'if (!chip->irq_requested || (ok && false))\n\t\ts2mm005_schedule(chip);\n}', 'drivers', 's2mm005_test wake'),
     ('첫 a3 응답을 연결로 채택', S2, 's[0] == 0xa3 || s[0] == 0', 's[0] == 0', 'drivers', 's2mm005_test wake'),

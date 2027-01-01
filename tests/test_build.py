@@ -217,9 +217,9 @@ esac
         self.assertEqual(sync.read_bytes(), (LB / 'files/gbgo-sync-esp.example').read_bytes())
 
         # 빈 루트에서 이번에 설치한 파일 검사만 실행한다.
-        verify = keep_checks('ESP 알림 훅', 'ESP 읽기 전용 도구', '커널 고정 도구')
+        verify = keep_checks('ESP 알림 훅', 'ESP 읽기 전용 도구', '커널 고정 도구', 'LTE 상태 도구')
         self.assertOk(run(verify))
-        for path in (hook, sync, sbin / 'gbgo-kernel-hold'):
+        for path in (hook, sync, sbin / 'gbgo-kernel-hold', R / 'usr/local/bin/gbgo-lte-status'):
             path.chmod(0o644)
             self.assertFails(run(verify))
             path.chmod(0o755)
@@ -683,6 +683,95 @@ class Verify(Base):
                 path.unlink()
                 self.assertEqual(p.returncode, 1, p.out)
                 self.assertIn('FAIL SSH 호스트 키', p.out)
+
+    def test_lte_firmware(self):
+        make_rootfs()
+        fw = R / 'lib/firmware/qcom/sc7180/samsung/galaxy-book-go-lte'
+        fw.mkdir(parents=True)
+        names = ('qcmpss7180_BTU.mbn', 'ipa_fws.elf')
+        # Wi-Fi 전용 모뎀 펌웨어만으로는 안 된다.
+        for n in (*names, 'qcmpss7180_nm.mbn'):
+            (fw / n).write_text('fw')
+        verify = keep_checks('LTE 펌웨어')
+        self.assertOk(run(verify))
+        for n in names:
+            for broken in ('', None):
+                with self.subTest(name=n, broken=broken):
+                    (fw / n).write_text('') if broken == '' else (fw / n).unlink()
+                    self.assertFails(run(verify))
+                    (fw / n).write_text('fw')
+
+    def test_lte_services(self):
+        make_rootfs()
+        etc, lib = R / 'etc/systemd/system', R / 'usr/lib/systemd/system'
+        wants = etc / 'multi-user.target.wants'
+        wants.mkdir(parents=True)
+        lib.mkdir(parents=True)
+        names = ('qrtr-ns', 'tqftpserv', 'rmtfs', 'ModemManager', 'NetworkManager', 'gbgo-modload')
+        for n in names:
+            (lib / f'{n}.service').write_text('[Service]\n')
+            (wants / f'{n}.service').symlink_to(f'/usr/lib/systemd/system/{n}.service')
+        verify = keep_checks('LTE 서비스')
+        self.assertOk(run(verify))
+        for n in names:
+            unit = f'{n}.service'
+            with self.subTest(name=n, how='mask'):
+                (etc / unit).symlink_to('/dev/null')
+                self.assertFails(run(verify))
+                (etc / unit).unlink()
+            with self.subTest(name=n, how='no unit'):
+                (lib / unit).rename(lib / 'x')
+                self.assertFails(run(verify))
+                (lib / 'x').rename(lib / unit)
+            with self.subTest(name=n, how='disabled'):
+                (wants / unit).rename(lib / 'x')
+                self.assertFails(run(verify))
+                (lib / 'x').rename(wants / unit)
+        self.assertOk(run(verify))
+
+    def test_modload_order(self):
+        """판정이 실제로 실행했을 때의 적재 순서와 같아야 한다."""
+        make_rootfs()
+        f = R / 'usr/local/sbin/gbgo-modload'
+        f.parent.mkdir(parents=True)
+        conf = R / 'etc/modprobe.d/gbgo-staged.conf'
+        conf.parent.mkdir(parents=True)
+        mods = ['msm', 'rmtfs_mem', 'ipa', 'qcom_q6v5_pas']
+        conf.write_text(''.join(f'blacklist {m}\n' for m in mods))
+        log = MOCK / 'loaded'
+        write_exe(MOCK / 'modprobe', f'#!/bin/sh\necho "$1" >> {log}\n')
+        head = '#!/bin/sh\n# msm -> rmtfs_mem -> ipa -> qcom_q6v5_pas\nst() { :; }\nstep() {\n  if modprobe "$1"; then st "loaded $1"; fi\n  return 0\n}\n'
+        ipa = '[ "$(printf \'okay\\0\' | tr -d \'\\0\')" = "okay" ] && step ipa 1\n'
+        good = f'step msm 1\nstep rmtfs_mem\n# IPA 먼저\n{ipa}step qcom_q6v5_pas\nstep ath10k_snoc\n'
+        verify = keep_checks('LTE 모듈 순서')
+        cases = {
+            'good': (good, True),
+            'after modem': (f'step msm 1\nstep rmtfs_mem\nstep qcom_q6v5_pas\n{ipa}', False),
+            'comment': ('step msm\nstep rmtfs_mem\n# step ipa 1\nstep qcom_q6v5_pas\n', False),
+            'trailing comment': ('step msm\nstep rmtfs_mem # step ipa\nstep qcom_q6v5_pas\n', False),
+            'message': ('step msm\nstep rmtfs_mem\nst "x; step ipa"\nst \'x; step ipa\'\nstep qcom_q6v5_pas\n', False),
+            'argument': ('step msm\nstep rmtfs_mem\nst step ipa\nstep qcom_q6v5_pas\n', False),
+            'early modem': ('modprobe qcom_q6v5_pas\n' + good, False),
+            'same line': ('step msm; step rmtfs_mem && step qcom_q6v5_pas; step ipa\n', False),
+            'msm late': ('step rmtfs_mem\nstep ipa\nstep msm\nstep qcom_q6v5_pas\n', False),
+            'missing': ('step msm\nstep rmtfs_mem\nstep ipa\n', False),
+        }
+        for name, (body, want) in cases.items():
+            with self.subTest(name=name):
+                write_exe(f, head + body)
+                log.unlink(missing_ok=True)
+                self.assertOk(run(f))
+                loaded = [m for m in log.read_text().split() if m in mods]
+                self.assertEqual(loaded == mods, want)
+                self.assertEqual(run(verify).returncode == 0, want)
+        write_exe(f, head.replace('modprobe "$1"', 'true') + good)
+        self.assertFails(run(verify))
+        write_exe(f, head + good)
+        self.assertOk(run(verify))
+        # 자동 적재를 막지 않으면 스크립트의 순서가 보장되지 않는다.
+        for m in mods:
+            conf.write_text(''.join(f'blacklist {x}\n' for x in mods if x != m) + f'# blacklist {m}\n')
+            self.assertFails(run(verify))
 
     def test_exit_code(self):
         make_rootfs()

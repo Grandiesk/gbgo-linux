@@ -6,7 +6,7 @@ from hostns import MOCK, SRC, run
 from gbgolib import write_exe
 
 
-class Userspace(unittest.TestCase):
+class Scripts(unittest.TestCase):
     def setUp(self):
         hostns.reset()
         self.bl = MOCK / 'backlight'
@@ -21,7 +21,7 @@ class Userspace(unittest.TestCase):
         f = SRC / 'livebuild/files' / ('gbgo-' + name)
         s = f.read_text()
         for path, sub in [('/sys/class/backlight/backlight', 'backlight'), ('/run/user', 'user'),
-                          ('/sys/class/hidraw', 'hid'), ('/dev/$(basename', '$(basename'),
+                          ('/sys/class/hidraw', 'hid'), ('/sys/class/remoteproc', 'rproc'), ('/dev/$(basename', '$(basename'),
                           ('/usr/local/sbin/', ''), ('/usr/local/bin/', ''),
                           ('/usr/local/share/gbgo/fcitx5', 'fcitx5'), ('/run/gbgo-preload.done', 'done')]:
             s = s.replace(path, f'{MOCK}/{sub}')
@@ -31,6 +31,8 @@ class Userspace(unittest.TestCase):
     def mock(self, name, body):
         write_exe(MOCK / name, f'#!/bin/sh\nlog="{self.log}"\n{body}\n')
 
+
+class Userspace(Scripts):
     def test_brightness(self):
         f = self.script('brightness')
         for maximum, cur, key, want in [(255, 255, 'up', 255), (255, 0, 'up', 25),
@@ -161,6 +163,189 @@ class Userspace(unittest.TestCase):
         p = run(self.script('crd'), 'two words', env={'WAYLAND_DISPLAY': 'wayland-0'}, timeout=5)
         self.assertEqual(p.returncode, 0, p.out)
         self.assertEqual(self.log.read_text(), 'two words\n')
+
+
+# 지어낸 값이다. 어떤 경우에도 상태 도구의 출력에 나오면 안 된다.
+SECRETS = ('990000000000001', '8900000000000000001', '001010000000001', '+10000000000', 'secret-apn', 'secret-user',
+           'secret-pass', 'secret-profile', 'secret-operator', '00101', '192.0.2.77', '2001:db8::77', '192.0.2.53', '2001:db8::53', '192.0.2.1',
+           'enx020000000001', 'wwx020000000002')
+MM = '/org/freedesktop/ModemManager1'
+
+
+class LteStatus(Scripts):
+    def setUp(self):
+        super().setUp()
+        self.f = self.script('lte-status')
+        self.rp = MOCK / 'rproc/remoteproc0'
+        self.rp.mkdir(parents=True)
+        (self.rp / 'name').write_text('modem\n')
+        (self.rp / 'state').write_text('running\n')
+        self.modem = {
+            'modem.dbus-path': f'{MM}/Modem/3', 'modem.generic.device-identifier': SECRETS[0],
+            'modem.generic.equipment-identifier': SECRETS[0], 'modem.3gpp.imei': SECRETS[0],
+            'modem.generic.own-numbers.length': '1', 'modem.generic.own-numbers.value[1]': SECRETS[3],
+            'modem.generic.plugin': 'qcom-soc', 'modem.generic.primary-port': 'qrtr0',
+            'modem.generic.state': 'connected', 'modem.generic.state-failed-reason': '--',
+            'modem.generic.sim': f'{MM}/SIM/0', 'modem.generic.unlock-required': 'sim-pin2',
+            'modem.generic.access-technologies.length': '1', 'modem.generic.access-technologies.value[1]': 'lte',
+            'modem.generic.signal-quality.value': '33', 'modem.generic.signal-quality.recent': 'yes',
+            'modem.3gpp.registration-state': 'home', 'modem.3gpp.operator-code': SECRETS[9],
+            'modem.3gpp.operator-name': SECRETS[8], 'modem.3gpp.eps.initial-bearer.settings.apn': SECRETS[4],
+            'modem.3gpp.eps.initial-bearer.settings.user': SECRETS[5],
+            'modem.3gpp.eps.initial-bearer.settings.password': SECRETS[6], 'sim.properties.iccid': SECRETS[1],
+            'sim.properties.imsi': SECRETS[2]}
+        self.devices = ['wlan0:wifi:connected', 'qrtr0:gsm:connected', 'lo:loopback:connected (externally)']
+        self.iface = 'rmnet_ipa0'
+        self.dns = ['IP4.DNS[1]:' + SECRETS[12], 'IP6.DNS[1]:' + SECRETS[13].replace(':', '\\:')]
+        self.addr4 = f'5: rmnet_ipa0    inet {SECRETS[10]}/30 scope global rmnet_ipa0'
+        self.addr6 = f'5: rmnet_ipa0    inet6 {SECRETS[11]}/64 scope global'
+        self.route4 = ['default via 192.0.2.1 dev rmnet_ipa0 proto static metric 700']
+        self.route6 = []
+        self.rcs = {}
+
+    def status(self, *args, env=None):
+        """모의 명령은 식별자를 표준 출력과 오류에 모두 섞는다."""
+        noise = f"echo 'error {' '.join(SECRETS)}' >&2; echo \"${{0##*/}} $*\" >> \"$log\"\n"
+        kv = lambda d: '\n'.join(f'{k:<50}: {v}' for k, v in d.items())
+        cases = {
+            'mmcli': {'-L -K': kv({'modem-list.length': '1', 'modem-list.value[1]': f'{MM}/Modem/3'}), '-m 3 -K': kv(self.modem)},
+            'nmcli': {'-t -f DEVICE,TYPE,STATE device status': '\n'.join(self.devices),
+                      '-t -f GENERAL.IP-IFACE,IP4.DNS,IP6.DNS device show qrtr0': '\n'.join([f'GENERAL.IP-IFACE:{self.iface}', *self.dns])},
+            'ip': {f'-o -4 addr show dev {self.iface} scope global': self.addr4, f'-o -6 addr show dev {self.iface} scope global': self.addr6,
+                   '-4 route show default': '\n'.join(self.route4), '-6 route show default': '\n'.join(self.route6)}}
+        for cmd, table in cases.items():
+            body = noise + 'case "$*" in\n'
+            for argv, text in table.items():
+                rc = self.rcs.get((cmd, argv), self.rcs.get(cmd, 0))
+                body += f"'{argv}') cat <<'X'\n{text}\nX\nexit {rc} ;;\n"
+            # 정해 둔 읽기 명령이 아니면 기록하고 실패한다.
+            self.mock(cmd, body + '*) echo "금지: $0 $*" >> "$log"; exit 99 ;;\nesac')
+        self.log.unlink(missing_ok=True)
+        p = run(self.f, *args, env=env)
+        self.assertNotIn('금지', self.log.read_text() if self.log.exists() else '', p.out)
+        for s in SECRETS:
+            self.assertNotIn(s, p.out)
+        self.assertNotRegex(p.out, r'[0-9]{5}')
+        self.assertNotIn('not found', p.out)
+        return p
+
+    def check(self, rc, *lines):
+        p = self.status()
+        for l in lines:
+            self.assertIn(l, p.out.splitlines(), p.out)
+        self.assertEqual(p.returncode, rc, p.out)
+        return p
+
+    def test_connected(self):
+        p = self.check(0, '모뎀 프로세서: running', '모뎀: connected', 'USIM: 있음', 'USIM 잠금: 없음 (sim-pin2 는 접속과 무관)',
+                       '망 등록: home', '접속 기술: lte', '신호 품질: 33%', '데이터 연결: connected', '데이터 인터페이스: rmnet_ipa0',
+                       'IPv4 주소: 1개', 'IPv6 주소: 1개', 'IPv4 기본 경로: LTE 우선', 'IPv6 기본 경로: LTE 없음', 'DNS 서버: 2개')
+        self.assertNotIn('확인 불가', p.out)
+
+    def test_routes(self):
+        wifi = 'default via 192.0.2.1 dev enx020000000001 proto dhcp metric 600'
+        self.route4.insert(0, wifi)
+        self.check(0, 'IPv4 기본 경로: LTE 있음 (다른 인터페이스가 우선)')
+        self.route4[0] = wifi.replace('600', '900')
+        self.check(0, 'IPv4 기본 경로: LTE 우선')
+        self.route4 = [wifi]
+        self.check(1, 'IPv4 기본 경로: LTE 없음', 'LTE 로 나갈 수 있는 주소와 기본 경로가 없음')
+        # IPv6 만 주는 망도 연결로 본다. 지표가 없는 IPv6 경로는 1024 다.
+        self.addr4 = ''
+        self.route6 = ['default dev rmnet_ipa0 metric 700', 'default dev wlan0']
+        self.check(0, 'IPv4 주소: 0개', 'IPv6 기본 경로: LTE 우선')
+        self.dns = []
+        self.check(1, 'DNS 서버: 없음')
+
+    def test_interface_name_with_mac(self):
+        self.iface = 'wwx020000000002'
+        self.route4 = ['default dev wwx020000000002 metric 700']
+        self.check(0, '데이터 인터페이스: 있음 (이름 생략)')
+
+    def test_not_connected(self):
+        self.devices[1] = 'qrtr0:gsm:disconnected'
+        for key, value, line in [
+                ('modem.generic.state', 'searching', '모뎀: searching'),
+                ('modem.3gpp.registration-state', 'searching', '망 등록: searching'),
+                ('modem.3gpp.registration-state', 'denied', '망 등록: denied'),
+                ('modem.generic.unlock-required', 'sim-pin', 'USIM 잠금: sim-pin'),
+                ('modem.generic.unlock-required', 'sim-puk', 'USIM 잠금: sim-puk'),
+                ('modem.generic.sim', '--', 'USIM: 없음')]:
+            with self.subTest(key=key, value=value):
+                old = self.modem[key]
+                self.modem[key] = value
+                self.check(1, line, '데이터 연결: disconnected', '결과: LTE 데이터 연결 안 됨')
+                self.modem[key] = old
+        self.modem.update({'modem.generic.state': 'failed', 'modem.generic.state-failed-reason': 'sim-missing'})
+        self.check(1, '모뎀: failed (sim-missing)')
+        self.devices.pop(1)
+        self.check(1, '데이터 연결: NetworkManager 에 LTE 장치 없음')
+
+    def test_each_problem_alone_is_not_connected(self):
+        for key, value in [('modem.generic.state', 'registered'), ('modem.3gpp.registration-state', 'idle'),
+                           ('modem.generic.unlock-required', 'ph-net-pin'), ('modem.generic.sim', '--')]:
+            with self.subTest(key=key):
+                old = self.modem[key]
+                self.modem[key] = value
+                self.check(1)
+                self.modem[key] = old
+        (self.rp / 'state').write_text('crashed\n')
+        self.check(1, '모뎀 프로세서: crashed')
+
+    def test_no_modem(self):
+        self.modem['modem.generic.plugin'] = 'other'
+        self.check(1, '모뎀: 없음')
+        (self.rp / 'name').write_text('adsp\n')
+        self.check(1, '모뎀 프로세서: 없음')
+
+    def test_unknown_values_are_hidden(self):
+        """읽는 항목 자리에 식별자가 들어와도 내보내지 않고 확인 불가로 처리한다."""
+        for key in ('modem.generic.state', 'modem.generic.sim', 'modem.generic.unlock-required', 'modem.3gpp.registration-state',
+                    'modem.generic.access-technologies.value[1]', 'modem.generic.signal-quality.value', 'modem.generic.primary-port'):
+            for value in (SECRETS[0], None):
+                with self.subTest(key=key, value=value):
+                    old = dict(self.modem)
+                    self.modem[key] = value
+                    if value is None:
+                        del self.modem[key]
+                    self.assertIn('확인 불가', self.check(2).out)
+                    self.modem = old
+        self.devices[1] = 'qrtr0:gsm:' + SECRETS[7]
+        self.check(2, '확인 불가: 데이터 연결 (모르는 상태)')
+
+    def test_command_failures(self):
+        for what, line in [('mmcli', '확인 불가: 모뎀 목록 (mmcli 종료 코드 7)'), ('nmcli', '확인 불가: NetworkManager 장치 (nmcli 종료 코드 7)'),
+                           (('mmcli', '-m 3 -K'), '확인 불가: 모뎀 상태 (mmcli 종료 코드 7)'),
+                           ('ip', '확인 불가: IPv4 기본 경로 (ip 종료 코드 7)')]:
+            with self.subTest(what=what):
+                self.rcs = {what: 7}
+                self.check(2, line, '결과: 확인하지 못한 항목이 있음')
+        self.rcs = {}
+        self.mock('timeout', 'exit 124')
+        self.check(2, '확인 불가: 모뎀 목록 (mmcli 응답 없음)')
+
+    def test_missing_tools(self):
+        self.status()
+        bare = MOCK / 'bare'
+        bare.mkdir()
+        for c in ('sh', 'awk', 'cat', 'grep', 'timeout'):
+            (bare / c).symlink_to(f'/usr/bin/{c}')
+        p = run(self.f, env={'PATH': str(bare)})
+        self.assertEqual(p.returncode, 2, p.out)
+        for c in ('mmcli', 'nmcli'):
+            self.assertIn(f'({c} 명령 없음)', p.out)
+        (self.rp / 'state').unlink()
+        self.check(2, '확인 불가: 모뎀 프로세서 상태')
+        (self.rp / 'name').unlink()
+        self.rp.rmdir()
+        self.rp.parent.rmdir()
+        self.assertIn('확인 불가: 모뎀 프로세서 (', self.check(2).out)
+
+    def test_arguments(self):
+        self.assertEqual(self.status('--help').returncode, 0)
+        self.assertEqual(self.status('reset').returncode, 64)
+        self.assertEqual(self.status('--help', 'x').returncode, 64)
+        self.assertFalse(self.log.exists())
 
 
 if __name__ == '__main__':

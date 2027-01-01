@@ -21,7 +21,7 @@ GBGO_SNAPSHOT=20261213T000000Z sh livebuild/10-rootfs.sh.example
 
 주소와 옵션이 전달되는 것까지만 시험했다. `10-rootfs.sh.example`은 `mmdebstrap`이 복사한 빌드 PC의 `/etc/hostname`을 `gbgo-live`로 바꾸고 `/etc/hosts`에 `127.0.1.1 gbgo-live`를 등록한다. 빌드 PC의 `/etc/resolv.conf` 일반 파일을 제거한다. 설치 중에 만들어진 SSH 호스트 키도 지우고, 기기에서 부팅할 때 없는 키를 새로 만들도록 `sshd-keygen.service`를 설정한다. 실기 첫 부팅 키 생성·유지는 미확인이다.
 
-기존 루트를 재사용하는 `rebuild-all`은 10단계를 건너뛴다. 루트에 `/etc/ssh/ssh_host_*`가 있으면 `30-image.sh`가 이미지를 만들기 전에 멈추고, `scripts/verify-rootfs.sh`도 실패한다. 키가 든 2026-12-12 산출물은 배포하지 않는다.
+기존 루트를 재사용하는 `rebuild-all`은 10단계와 27단계를 건너뛴다. 루트에 `/etc/ssh/ssh_host_*`가 있으면 `30-image.sh`가 이미지를 만들기 전에 멈추고, `scripts/verify-rootfs.sh`도 실패한다. 키가 든 2026-12-12 산출물은 배포하지 않는다. 또한 27단계가 설치하는 `gbgo-lte-status`가 기존 루트에 없으면 비공개 28단계에 설치를 넣거나 27단계를 다시 돌리기 전에는 `verify-rootfs.sh`의 `LTE 상태 도구` 검사에서 멈춘다.
 
 `rebuild-all`은 이미지, 압축본, 기록과 내장 ESP 패키지를 `out/.unverified`에 만든다(`GBGO_OUT` 전달을 사용하므로 공개 `rebuild-all`과 `GBGO_OUT`을 지원하지 않는 비공개 30·40단계를 섞어 쓰지 않는다). 루트 검증과 압축본 확인을 모두 통과해야 `out/`으로 옮기고, 그 전에 실패하면 임시 폴더와 작업용 이미지를 지우며 `out/`의 이전 한 벌은 그대로 둔다. 마지막으로 `out/`에 옮기는 도중 끊기면 이전 한 벌은 유지되지 않지만, 해시 파일(`gbgo-live.img.sha256`)을 먼저 지우고 마지막에 옮기므로 해시 파일이 없는 상태가 되어 섞인 한 벌을 쓰지 못한다. 강제로 꺼지면 `.unverified`가 남는데, 배포하지 말고 다시 실행하면 지워진다. 이전 한 벌과 새 한 벌을 함께 둘 공간이 필요하다.
 

@@ -69,7 +69,13 @@ Debian 13 arm64에서 LightDM과 Xfce 4.20의 **Xorg 세션**을 먼저 시험�
 
 ## Phase 4 — LTE
 
-유효한 USIM으로 이동통신망 등록과 데이터 연결을 확인한다. Wi-Fi를 끈 상태에서 LTE로 통신하고 연결이 끊긴 뒤 다시 접속할 수 있는지 검증한다.
+**모뎀과 USIM 인식, 신호 수신·망 탐색까지 확인했다.** 보관 로그에서 ModemManager의 `qcom-soc` 플러그인이 `qrtr0`(QMI 제어)와 `rmnet_ipa0`(데이터)을 인식했지만 등록 상태는 `searching`이었다. 당시 작업 기록상 USIM은 만료됐고, `sim-pin2` 표시만으로 등록 실패 원인을 단정할 수 없다. 보관 루트의 NetworkManager 시스템 프로필에는 `gsm`이 없었다. 유효한 회선의 망 등록·데이터 통신·자동 재연결은 미확인이다.
+
+1. **부팅 준비** — [기본 LTE DTS](dts/sc7180-samsung-galaxy-book-go-lte.dts)에서 MPSS에 140 MiB(`0x86000000`), IPA에 1 MiB(`0x8ec00000`)를 따로 예약한다. 보관 루트에는 `qcmpss7180_BTU.mbn`과 AP가 적재하는 `ipa_fws.elf`(`qcom,gsi-loader = "self"`)가 모두 있다. 20단계는 두 파일이 빠져도 멈추지 않으므로 `verify-rootfs.sh`의 `LTE 펌웨어`에서 확인한다. Wi-Fi용 `_nm`이나 모뎀·IPA가 꺼진 복구 DTB로 시험하지 않는다.
+2. **서비스와 순서** — [보관 패키지](docs/gbgo-live-packages.tsv)와 10단계에 QRTR·RMTFS·TFTP 도구, `protection-domain-mapper`, ModemManager, QMI 도구와 NetworkManager가 포함된다. 20단계가 `qrtr-ns`·`tqftpserv`·`rmtfs`와 두 관리 서비스를, 25단계가 `gbgo-modload`를 켜지만 20단계는 활성화 실패를 무시하므로 `LTE 서비스 활성`에서 확인한다. 보관 루트의 Debian 커널 7.3.4는 `qcom_pd_mapper` 모듈을 쓰므로 사용자 공간 `pd-mapper`는 마스크한다. `gbgo-modload`는 `msm → rmtfs_mem → ipa → qcom_q6v5_pas` 순으로 적재하고, `rmtfs -r -P -s`가 UFS LUN5의 모뎀 파티션을 읽어(`-P`) 모뎀을 기동한다(`-s`). `-r`은 파티션에 쓰지 않게 하는 옵션이다. `rmtfs`가 이미 활성이면 최대 30초 기다려 불필요한 재시작을 피한다.
+3. **진단과 빌드 검사** — [`gbgo-lte-status`](livebuild/files/gbgo-lte-status)가 모뎀·USIM 잠금·망 등록·신호와 NetworkManager의 데이터 인터페이스·IP·기본 경로·DNS를 요약한다. 아는 상태 말과 숫자만 출력하고 IMEI·ICCID·IMSI·전화번호·APN은 물론 IP·DNS 주소도 개수로만 적는다. 종료 코드는 0(연결됨), 1(연결 안 됨), 2(확인하지 못한 항목 있음)다. 27단계 예제가 `/usr/local/bin`에 설치한다. 기존 루트를 재사용하는 `rebuild-all`은 27단계를 건너뛰므로 비공개 28단계에 설치를 넣거나 27단계를 다시 돌리기 전에는 `LTE 상태 도구` 검사에서 멈춘다. `scripts/verify-rootfs.sh`는 `LTE 모듈 순서`에서 주석·문자열을 뺀 실제 `step`/`modprobe` 호출이 위 순서로 한 번씩인지와 자동 적재 차단(`blacklist`)을 함께 본다. 모의 시험(`tests/test_userspace.py`, `tests/test_build.py`)은 통과했고 도구의 실기 실행은 미확인이다. `gbgo-powerlog`의 `modem`은 remoteproc 상태만 기록하므로 등록·연결·경로는 `gbgo-lte-status`로 본다. IPA가 먼저 적재된 부팅에서도 아래의 `DOG detects stalled initialization`이 재발했다. 여러 부팅에서 IPA 준비 완료·모뎀 기동·서비스 재시작·오류와 복구 시각을 대조한다.
+4. **소유자 준비** — 데이터 사용이 가능한 USIM과 통신사 APN·인증 조건, 로밍·자동 연결 허용 여부를 확인한다. 잠금 해제는 소유자가 기기에서 직접 하고 가입자 정보·인증값·연결 프로필은 저장소와 진단 기록에 남기지 않는다.
+5. **실기 검증** — 로컬 콘솔에서 단계마다 `gbgo-lte-status`를 실행하며 모뎀·포트 → USIM과 잠금 상태 → LTE 망 등록 → 기기 전용 NetworkManager `gsm` 프로필로 수동 연결 순으로 확인한다. Wi-Fi를 끄고 실제 데이터 인터페이스의 IP·기본 경로·DNS·외부 HTTPS 통신을 확인한 뒤 Wi-Fi를 다시 켜 경로 우선순위를 본다. 연결 해제·재연결, 절전 복귀와 재부팅 뒤에도 같은 검사를 반복한다. 자동 연결은 허용한 경우에만 프로필에서 켜고 수동 복구와 구분해 검증한다.
 
 ## 확인된 문제와 보류한 일
 

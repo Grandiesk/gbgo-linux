@@ -1,0 +1,214 @@
+#!/bin/sh
+# gbgo: LTE 상태 요약 (읽기만 한다. 접속·잠금 해제·설정 변경은 하지 않음)
+# IMEI·ICCID·IMSI·전화번호·APN 이 섞이는 명령 원문과 오류문은 출력하지 않는다. 미리 정한 항목만 읽어
+# 아는 상태 말과 숫자만 내보낸다. IP·DNS 주소와 다른 장치 이름도 개수나 유무로만 적는다.
+# 종료 코드: 0 = 데이터 연결됨, 1 = 모두 읽었고 연결 안 됨, 2 = 확인하지 못한 항목 있음, 64 = 잘못된 인자
+set -u
+export LC_ALL=C
+
+case "$#:${1:-}" in
+  0:) ;;
+  1:-h|1:--help) echo "사용: gbgo-lte-status  (종료 코드 0=연결됨 1=연결 안 됨 2=확인 불가)"; exit 0 ;;
+  *) echo "인자를 받지 않음. 도움말: gbgo-lte-status --help" >&2; exit 64 ;;
+esac
+
+RP=/sys/class/remoteproc
+unread=0
+off=0
+unread() { echo "확인 불가: $*"; unread=1; }
+off() { echo "$*"; off=1; }
+
+# 명령 출력을 out 에 담는다. 실패하면 이유만 알린다.
+ask() { # $1=항목 나머지=명령
+  item=$1; shift; out=
+  command -v "$1" >/dev/null 2>&1 || { unread "$item ($1 명령 없음)"; return 1; }
+  out=$(timeout 20 "$@" 2>/dev/null) && return 0
+  rc=$?; out=
+  case $rc in
+    124) unread "$item ($1 응답 없음)" ;;
+    *) unread "$item ($1 종료 코드 $rc)" ;;
+  esac
+  return 1
+}
+
+# mmcli -K 의 "이름 : 값" 줄에서 이름이 정확히 같은 값. 줄이 없으면 실패.
+key() {
+  printf '%s\n' "$out" | awk -v k="$1" '
+    { i = index($0, ":"); if (!i) next
+      n = substr($0, 1, i - 1); gsub(/[ \t]/, "", n); if (n != k) next
+      v = substr($0, i + 1); gsub(/^[ \t]+|[ \t]+$/, "", v); print v; found = 1; exit }
+    END { exit !found }'
+}
+
+number() { case "$1" in ''|*[!0-9]*) return 1 ;; esac; }
+
+# --- 모뎀 프로세서 ---
+found=
+if [ -d "$RP" ]; then
+  for r in "$RP"/*; do
+    [ -e "$r" ] || continue
+    name=$(cat "$r/name" 2>/dev/null) || { unread "remoteproc 이름"; continue; }
+    [ "$name" = modem ] || continue
+    found=1
+    state=$(cat "$r/state" 2>/dev/null) || { unread "모뎀 프로세서 상태"; continue; }
+    case "$state" in
+      running) echo "모뎀 프로세서: running" ;;
+      offline|suspended|crashed|invalid|attached|detached|deleted) off "모뎀 프로세서: $state" ;;
+      *) unread "모뎀 프로세서 (모르는 상태)" ;;
+    esac
+  done
+  [ -n "$found" ] || off "모뎀 프로세서: 없음"
+else
+  unread "모뎀 프로세서 ($RP 없음)"
+fi
+
+# --- 모뎀·USIM·등록 (내장 모뎀 = ModemManager 의 qcom-soc 플러그인) ---
+port=qrtr0
+if ask "모뎀 목록" mmcli -L -K; then
+  list=$out
+  modem=
+  failed=
+  if n=$(key modem-list.length) && number "$n"; then
+    i=1
+    while [ "$i" -le "$n" ] && [ -z "$modem" ]; do
+      out=$list
+      path=$(key "modem-list.value[$i]") || path=
+      i=$((i + 1))
+      id=${path#/org/freedesktop/ModemManager1/Modem/}
+      number "$id" || { unread "모뎀 목록 (모르는 형식)"; failed=1; continue; }
+      ask "모뎀 상태" mmcli -m "$id" -K || { failed=1; continue; }
+      plugin=$(key modem.generic.plugin) || { unread "모뎀 종류"; failed=1; continue; }
+      [ "$plugin" != qcom-soc ] || modem=$out
+    done
+    [ -n "$modem$failed" ] || off "모뎀: 없음"
+  else
+    unread "모뎀 목록 (모르는 형식)"
+  fi
+  if [ -n "$modem" ]; then
+    out=$modem
+    p=$(key modem.generic.primary-port) || p=
+    case "$p" in qrtr[0-9]) port=$p ;; *) unread "모뎀 제어 포트" ;; esac
+
+    v=$(key modem.generic.state) || v=
+    case "$v" in
+      connected) echo "모뎀: $v" ;;
+      failed)
+        why=$(key modem.generic.state-failed-reason) || why=
+        case "$why" in
+          sim-missing|sim-error|unknown-capabilities|esim-without-profiles) off "모뎀: failed ($why)" ;;
+          *) off "모뎀: failed"; unread "모뎀 실패 이유" ;;
+        esac ;;
+      initializing|locked|disabled|disabling|enabling|enabled|searching|registered|disconnecting|connecting) off "모뎀: $v" ;;
+      *) unread "모뎀 상태 (모르는 값)" ;;
+    esac
+
+    v=$(key modem.generic.sim) || v=
+    case "$v" in
+      --) off "USIM: 없음" ;;
+      /org/freedesktop/ModemManager1/SIM/*) echo "USIM: 있음" ;;
+      *) unread "USIM 유무" ;;
+    esac
+
+    v=$(key modem.generic.unlock-required) || v=
+    case "$v" in
+      none) echo "USIM 잠금: 없음" ;;
+      # PIN2 는 통화 제한 같은 부가 기능용이라 망 등록을 막지 않는다.
+      sim-pin2|sim-puk2) echo "USIM 잠금: 없음 ($v 는 접속과 무관)" ;;
+      sim-pin|sim-puk) off "USIM 잠금: $v" ;;
+      ph-sim|ph-sim-pin|ph-fsim|ph-fsim-pin|ph-fsim-puk|ph-net-pin|ph-net-puk|ph-netsub-pin|ph-netsub-puk|ph-sp-pin|ph-sp-puk|ph-corp-pin|ph-corp-puk)
+        off "USIM 잠금: $v" ;;
+      --) echo "USIM 잠금: 정보 없음" ;;
+      *) unread "USIM 잠금 (모르는 값)" ;;
+    esac
+
+    v=$(key modem.3gpp.registration-state) || v=
+    case "$v" in
+      home|roaming|home-csfb-not-preferred|roaming-csfb-not-preferred) echo "망 등록: $v" ;;
+      idle|searching|denied|home-sms-only|roaming-sms-only|emergency-only|attached-rlos) off "망 등록: $v" ;;
+      --) off "망 등록: 정보 없음" ;;
+      *) unread "망 등록 (모르는 값)" ;;
+    esac
+
+    if n=$(key modem.generic.access-technologies.length) && number "$n"; then
+      tech=
+      i=1
+      while [ "$i" -le "$n" ]; do
+        v=$(key "modem.generic.access-technologies.value[$i]") || v=
+        i=$((i + 1))
+        case "$v" in
+          lte|lte-cat-m|lte-nb-iot|5gnr|umts|hsdpa|hsupa|hspa|hspa-plus|gsm|gsm-compact|gprs|edge) tech="$tech $v" ;;
+          *) unread "접속 기술 (모르는 값)" ;;
+        esac
+      done
+      echo "접속 기술:${tech:- 없음}"
+    else
+      # 값이 없을 때는 목록 대신 "--" 한 줄이 나올 수 있다.
+      v=$(key modem.generic.access-technologies) || v=
+      if [ "$v" = -- ]; then echo "접속 기술: 없음"; else unread "접속 기술"; fi
+    fi
+
+    v=$(key modem.generic.signal-quality.value) || v=
+    if number "$v" && [ "${#v}" -le 3 ] && [ "$v" -le 100 ]; then echo "신호 품질: $v%"
+    elif [ "$v" = -- ]; then echo "신호 품질: 정보 없음"
+    else unread "신호 품질"; fi
+  fi
+fi
+
+# --- 데이터 연결 (NetworkManager 는 제어 포트 이름으로 장치를 만들고 IP 는 다른 인터페이스에 둔다) ---
+iface=
+dns=0
+if ask "NetworkManager 장치" nmcli -t -f DEVICE,TYPE,STATE device status; then
+  v=$(printf '%s\n' "$out" | awk -F: -v p="$port" '$1 == p && $2 == "gsm" { print $3; exit }')
+  case "$v" in
+    '') off "데이터 연결: NetworkManager 에 LTE 장치 없음" ;;
+    connected|"connected ("*)
+      echo "데이터 연결: connected"
+      if ask "데이터 인터페이스" nmcli -t -f GENERAL.IP-IFACE,IP4.DNS,IP6.DNS device show "$port"; then
+        iface=$(key GENERAL.IP-IFACE) || iface=
+        dns=$(printf '%s\n' "$out" | grep -cE '^IP[46]\.DNS\[[0-9]+\]:.')
+        case "$iface" in
+          ''|--|*[!A-Za-z0-9_.-]*) iface=; unread "데이터 인터페이스 이름" ;;
+          # 이름에 MAC 이 들어가는 형식(wwx...)이 있으므로 아는 이름만 그대로 적는다.
+          rmnet_ipa[0-9]|qmapmux[0-9].[0-9]|wwan[0-9]) echo "데이터 인터페이스: $iface" ;;
+          *) echo "데이터 인터페이스: 있음 (이름 생략)" ;;
+        esac
+      fi ;;
+    connecting|"connecting ("*) off "데이터 연결: connecting" ;;
+    disconnected|deactivating|unavailable|unmanaged) off "데이터 연결: $v" ;;
+    *) unread "데이터 연결 (모르는 상태)" ;;
+  esac
+fi
+
+if [ -n "$iface" ]; then
+  usable=
+  known=1
+  for f in 4 6; do
+    addr=0
+    if ask "IPv$f 주소" ip -o "-$f" addr show dev "$iface" scope global; then
+      addr=$(printf '%s\n' "$out" | grep -c ' inet')
+      echo "IPv$f 주소: $addr개"
+    else known=; fi
+    if ask "IPv$f 기본 경로" ip "-$f" route show default; then
+      # 지표가 작은 경로가 우선. 표시가 없으면 IPv4 는 0, IPv6 은 1024 다.
+      v=$(printf '%s\n' "$out" | awk -v me="$iface" -v d="$([ "$f" = 4 ] && echo 0 || echo 1024)" '
+        $1 != "default" { next }
+        { m = d; dev = ""
+          for (i = 2; i < NF; i++) { if ($i == "dev") dev = $(i + 1); if ($i == "metric") m = $(i + 1) }
+          if (dev == me) { if (!mine || m + 0 < a) a = m + 0; mine = 1 }
+          else { if (!other || m + 0 < b) b = m + 0; other = 1 } }
+        END { print !mine ? "none" : (other && b <= a) ? "second" : "first" }')
+      case "$v" in
+        first) echo "IPv$f 기본 경로: LTE 우선" ;;
+        second) echo "IPv$f 기본 경로: LTE 있음 (다른 인터페이스가 우선)" ;;
+        *) echo "IPv$f 기본 경로: LTE 없음" ;;
+      esac
+      if [ "$addr" -gt 0 ] && [ "$v" != none ]; then usable=1; fi
+    else known=; fi
+  done
+  if [ -z "$usable" ] && [ -n "$known" ]; then off "LTE 로 나갈 수 있는 주소와 기본 경로가 없음"; fi
+  if [ "$dns" -gt 0 ]; then echo "DNS 서버: $dns개"; else off "DNS 서버: 없음"; fi
+fi
+
+if [ "$unread" = 1 ]; then echo "결과: 확인하지 못한 항목이 있음"; exit 2; fi
+if [ "$off" = 1 ]; then echo "결과: LTE 데이터 연결 안 됨"; exit 1; fi
+echo "결과: LTE 데이터 연결됨 (외부 통신은 따로 확인)"

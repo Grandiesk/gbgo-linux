@@ -13,6 +13,32 @@ fi
 bad=0
 chk() { if eval "$2" >/dev/null 2>&1; then echo "OK   $1"; else echo "FAIL $1"; bad=$((bad + 1)); fi; }
 
+# 부팅 때 켜지는지: 활성 링크가 실제 유닛을 가리키고 마스크되지 않았어야 한다.
+enabled() { # $1=루트 나머지=서비스
+  en_r=$1; shift
+  for en_s; do
+    en_l=$en_r/etc/systemd/system/multi-user.target.wants/$en_s.service
+    [ -L "$en_l" ] && en_t=$(readlink "$en_l") || return 1
+    case "$en_t" in /*) ;; *) return 1 ;; esac
+    [ -f "$en_r$en_t" ] && [ "$(readlink "$en_r/etc/systemd/system/$en_s.service")" != /dev/null ] || return 1
+  done
+}
+# 문자열과 주석을 걷어 내고 step/modprobe 가 명령 자리에 있는 줄만 모아 실제 적재 순서를 본다.
+# 네 모듈이 이 순서로 한 번씩만 불려야 한다. 조건문의 참·거짓은 판단하지 않는다.
+modload_order() { # $1=gbgo-modload
+  grep -Eq '^[[:space:]]*(if )?modprobe "\$1"' "$1" || return 1
+  mo=$(sed -E "s/^[[:space:]]*#.*//; s/\"[^\"]*\"/S/g; s/'[^']*'/S/g; s/[[:space:]]#.*//" "$1" | awk '
+    { gsub(/&&|\|\||[;{}()|&]/, "\n"); n = split($0, c, "\n")
+      for (i = 1; i <= n; i++) {
+        k = split(c[i], w, " "); j = 1
+        while (j <= k && w[j] ~ /^(if|then|else|elif|do|while|until|!)$/) j++
+        if (w[j] != "step" && w[j] != "modprobe") continue
+        for (j++; j <= k && w[j] ~ /^-/; j++);
+        if (w[j] ~ /^(msm|rmtfs_mem|ipa|qcom_q6v5_pas)$/) printf "%s ", w[j]
+      } }') || return 1
+  [ "$mo" = "msm rmtfs_mem ipa qcom_q6v5_pas " ]
+}
+
 chk "SSH 호스트 키 제거" "no_host_keys $R"
 chk "부팅 지뢰 제거(netcheck/livelog/diag자동)" "! [ -e $R/etc/systemd/system/timers.target.wants/gbgo-netcheck.timer ] && ! [ -e $R/etc/systemd/system/sysinit.target.wants/gbgo-livelog.service ] && ! [ -e $R/etc/systemd/system/timers.target.wants/gbgo-diag.timer ]"
 chk "gbgo-diag IMEI 마스킹"     "grep -q '<REDACTED>' $R/usr/local/sbin/gbgo-diag"
@@ -27,7 +53,11 @@ chk "gbgo-hidkeys 활성"        "[ -L $R/etc/systemd/system/multi-user.target.w
 chk "밝기/볼륨 스크립트"       "[ -x $R/usr/local/sbin/gbgo-brightness ] && [ -x $R/usr/local/sbin/gbgo-volume ] && [ -x $R/usr/local/sbin/gbgo-audio-routes ]"
 chk "asound.conf(dmix 없음)"   "grep -q softvol $R/etc/asound.conf && ! grep -q 'type dmix' $R/etc/asound.conf"
 chk "오디오 경로 = 스피커"     "grep -q TERT_MI2S $R/usr/local/sbin/gbgo-audio-routes"
-chk "modload: IPA 먼저·alsa"   "grep -q 'step ipa' $R/usr/local/sbin/gbgo-modload && grep -q 'routes on' $R/usr/local/sbin/gbgo-modload"
+chk "modload: alsa"            "grep -q 'routes on' $R/usr/local/sbin/gbgo-modload"
+chk "LTE 모듈 순서"            "[ -x $R/usr/local/sbin/gbgo-modload ] && modload_order $R/usr/local/sbin/gbgo-modload && ( for m in msm rmtfs_mem ipa qcom_q6v5_pas; do grep -qx \"blacklist \$m\" $R/etc/modprobe.d/gbgo-staged.conf || exit 1; done )"
+chk "LTE 펌웨어"               "[ -s $R/lib/firmware/qcom/sc7180/samsung/galaxy-book-go-lte/qcmpss7180_BTU.mbn ] && [ -s $R/lib/firmware/qcom/sc7180/samsung/galaxy-book-go-lte/ipa_fws.elf ]"
+chk "LTE 서비스 활성"          "enabled $R qrtr-ns tqftpserv rmtfs ModemManager NetworkManager gbgo-modload"
+chk "LTE 상태 도구"            "[ -x $R/usr/local/bin/gbgo-lte-status ] && cmp /opt/gbgo-remote/livebuild/files/gbgo-lte-status $R/usr/local/bin/gbgo-lte-status"
 chk "timesyncd 활성"           "ls $R/etc/systemd/system/*/systemd-timesyncd.service"
 chk "ping capability"          "getcap $R/usr/bin/ping | grep -q cap_net_raw"
 chk "덮개 무시"                "grep -q HandleLidSwitch=ignore $R/etc/systemd/logind.conf.d/gbgo-lid.conf"
