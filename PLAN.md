@@ -14,7 +14,7 @@ Debian ARM64 기반 하나를 공유하고 사용 목적에 따라 세션을 선
 
 ## Phase 1 — 실기 기본 동작
 
-Galaxy Book Go LTE에서 CUI로 부팅한 뒤 키보드와 터치패드 입력, Wi-Fi 연결과 재연결, 충전기 연결·분리 및 충전 상한 동작을 확인한다. 아래 경로 중 BQ25710·S2MM005·전원 기록은 Debian `7.3.4+deb13-arm64` 실기에서 일부 동작을 확인했고, PS8743 수정본과 각 항목에 적은 나머지 실기 확인이 남았다. 드라이버 오류·해제 경로의 회귀 시험은 C 소스를 커널 모형(`tests/kstub.h`)과 함께 컴파일해 실행한 것이라 실제 커널이나 칩의 오류 동작을 보장하지 않는다.
+Galaxy Book Go LTE에서 CUI로 부팅한 뒤 키보드와 터치패드 입력, Wi-Fi 연결과 재연결, 충전기 연결·분리 및 충전 상한 동작을 확인한다. 아래 네 경로는 Debian `7.3.4+deb13-arm64` 실기에서 일부 동작을 확인했고, 각 항목에 적은 나머지 실기 확인이 남았다. 드라이버 오류·해제 경로의 회귀 시험은 C 소스를 커널 모형(`tests/kstub.h`)과 함께 컴파일해 실행한 것이라 실제 커널이나 칩의 오류 동작을 보장하지 않는다.
 
 1. **BQ25710** — 기존에는 ChargeOption0 읽기 오류를 무시하고 쓰기 오류도 로그만 남겨 워치독이 꺼져 있어도 주기적으로 충전을 요청할 수 있었다. 이제 14:13 비트가 175초 설정인지 확인하고, 변경하면 다시 읽는다. 실패하면 전원 공급 장치 등록과 작업 예약 전에 probe를 중단하고, 이전에 설정된 충전 전류가 남지 않도록 0을 쓴다. 이 쓰기도 실패하면 `cannot stop charging` 로그를 남기며, 이때는 충전이 계속될 수 있으므로 어댑터를 뺀다.
    - **실기 확인됨 (`7.3.4+deb13-arm64`)**: 워치독 175초 설정·되읽기 성공(레지스터 `0xe70e`), `/sys/class/power_supply/bq25710-charger` 등록, `charge_limit=100`에서 설정 2048 mA·배터리 `+344 mA` 충전, `charge_limit=85`로 되돌리자 `0 mA`로 정지.
@@ -28,7 +28,8 @@ Galaxy Book Go LTE에서 CUI로 부팅한 뒤 키보드와 터치패드 입력, 
    - **실기 확인 남음**: 재부팅 뒤 타이머 자동 실행과 충전기 통신 실패 경로 연계 확인.
 4. **PS8743** — 기존에는 모드 번호만으로 DP 상태를 판정해 번호가 겹치는 오디오·디버그 액세서리, USB4, 다른 SVID 대체 모드를 DP로 오인할 수 있었다. 이제 `svid == USB_TYPEC_DP_SID`일 때만 DP 모드를 쓰고, 액세서리·USB4·다른 SVID는 USB3를 유지한다.
    - **모형 시험 통과**: 커널 모형(`tests/kstub.h`) 컴파일 시험 11개 경우(`tests/ps8743_test.c`)와 `tests/mutants.py` 새 변이 9개 검출을 확인했다.
-   - **실기 확인 남음**: 새 `ps8743-mux` 소스를 실기에 배포하고 PS8743 노드가 든 별도 시험 DTB로 GPIO 67·칩 ID(`0x87`/`0x41`)·모드(`0xba`/`0xbe`) 되읽기·양방향 SuperSpeed·PD 포트 소속·USB 루트 유지·절전 복귀를 확인한다. DP와 액세서리는 이를 통지할 포트 드라이버가 없어 현재 실기에서는 시험할 수 없다.
+   - **실기 확인됨 (`7.3.4+deb13-arm64`)**: 최신 `ps8743` DKMS 배포 후 PS8743 시험 DTB 1회 부팅 통과·ESP 원복 확인. `read_only=1`에서 GPIO 67이 `out high`가 되어도 30초 감시 동안 USB 루트·허브 장치 번호 유지 및 루트 64 MiB 직접 읽기 정상, rev `0b.00`·`mode=0x00`·`status=0x69`·`1-0010-mux`/`1-0010-switch` 생성을 확인했다. DT에서는 포트 B(`7-0033`) connector만 먹스를 참조하며 `s2mm005` 적재 시 `ps8743_mux` 참조 수가 0→4로 증가했다. `read_only=0`에서 칩 ID `0x87`/`0x41`과 EQ(`0xa0`/`0x40`/`0x80`/`0x40`)를 확인했고, 임시 시험 모듈로 포트 B connector switch/mux를 호출해 NORMAL `0xba`(status `0x69`), REVERSE `0xbe`(status `0x6d`), NONE `default_usb3=Y`→`0xba`·`N`→`0xab`(status `0x40`), mux SAFE `0xab`·USB `0xba`, 1초 폴링 및 방향 100회 전환 되읽기 불일치 0을 확인했다. `s2mm005`는 포트 B를 `attach=1 orient=1`(NORMAL)로 보고했고, 포트 B IRQ 바인딩 20초 인터럽트 0회·재바인딩 3회·`s2mm005`→`ps8743` 순서 제거 모두 오류 없이 통과했다(제거 뒤 GPIO 67은 high 유지, 재부팅 시 in low).
+   - **실기 확인 남음**: USB-C 장치 양방향 SuperSpeed 연결과 물리적 배선 소속 포트, `s2mm005`가 보낸 REVERSE로 `0xbe`가 되는지, 절전 복귀, 실제 `s2mm005` 인터럽트. DP와 액세서리는 이를 통지할 포트 드라이버가 없어 현재 실기에서는 시험할 수 없다.
 
 ## Phase 2 — 개인용 원격 접속 클라이언트
 
@@ -63,6 +64,7 @@ LightDM으로 로그인해 Xfce를 사용하는 경량 데스크톱을 제공한
 - **USB QMP PHY 전원** — [기본 DTS](dts/sc7180-samsung-galaxy-book-go-lte.dts)의 `&usb_1_qmpphy`는 Linux 6.12의 SC7180 Aspire 1·IDP와 같이 `vdda-phy-supply`에 `vreg_l3c_1p2`, `vdda-pll-supply`에 `vreg_l4a_0p8`을 지정한다. 이후 [Qualcomm for-next의 같은 보드들](https://git.kernel.org/pub/scm/linux/kernel/git/qcom/linux.git/tree/arch/arm64/boot/dts/qcom?id=fe13a9e3e62e03e2d6daa2754c77a6377b1b12da)은 두 전원 참조가 반대다. 이 기기에서 전원 연결과 USB 3 동작을 확인하기 전까지 변경을 보류한다.
 - **화면 GPIO**: 화면은 나오지만, 브리지에 쓰는 GPIO 19·22·51은 이 기기의 DSDT에서 USB-C 입력이고 20은 오디오 소유다. 올바른 핀은 아직 모른다. 패널 전원으로 적은 GPIO 72도 백라이트용일 가능성이 있다.
 - **USB-C PD 시험용 DTS**: [시험용 DTS](dts/sc7180-samsung-galaxy-book-go-lte-usbc-test.dts)는 SuperSpeed 스위치를 PD 컨트롤러 두 개 가운데 다른 쪽에 연결했을 가능성이 높다. 좌우 포트 이름도 바뀌었을 수 있다. 포트에 직접 꽂아 확인한 뒤 고친다.
+- **모뎀 초기화 정지 오류**: 정상 DTB로 돌아온 부팅 1회에서 약 80초 시점에 모뎀 오류(`DOG detects stalled initialization`)가 발생했으나 약 0.5초 만에 자동 복구됐고, 이후 모뎀 `running`과 Wi-Fi는 정상 동작했다. 기존 작업 기록과 `gbgo-modload` 주석은 `ipa`가 모뎀(`qcom_q6v5_pas`)보다 늦게 적재될 때 같은 오류가 난다고 적고 있으나, 이번 부팅에서는 `ipa` 30초·모뎀 40초 순으로 적재돼 그 설명과 맞지 않는다. 이전 부팅 journal이 없어 원인과 발생 빈도는 미확인이다.
 - **실기 시험**: 실기 기록은 `clk_ignore_unused pd_ignore_unused`를 켠 Debian `7.3.4`에서 나온 것이다. 두 인자 없이 부팅되는지, 상류 커널에서 동작하는지, 인터커넥트 `get_bw` 우회가 필요한지는 확인하지 않았다. 기기를 직접 만질 수 있을 때 다시 시험한다.
 
 ## 보드 DTS의 출처
