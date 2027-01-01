@@ -74,12 +74,13 @@ assert "labwc -c \"$CRD_LABWC_RC\"" in crd, "gbgo-crd must pass -c $CRD_LABWC_RC
 assert "/usr/local/share/gbgo/labwc-crd.xml" in crd and "labwc-crd.xml" not in desk, "CRD config must stay isolated from gbgo-desktop"
 ' || fail "gbgo-crd labwc config check"
 
-# 4-c) Xfce 기본 패널 XML 정적 검사 (PulseAudio 음량 플러그인 포함, 키 단축키 속성은 gbgo-xfce-keys에 위임)
+# 4-c) Xfce 기본 패널 XML 정적 검사 (PulseAudio 음량 플러그인 포함, 훅 치환 줄 일치)
 "$PY" -c '
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
-root = ET.fromstring(Path("livebuild/files/xfce4/xfce4-panel.xml").read_text(encoding="utf-8"))
+xml_text = Path("livebuild/files/xfce4/xfce4-panel.xml").read_text(encoding="utf-8")
+root = ET.fromstring(xml_text)
 assert root.tag == "channel" and root.attrib == {"name": "xfce4-panel", "version": "1.0"}
 cfg = root.find("./property[@name=\"configver\"]")
 assert cfg is not None and cfg.attrib == {"name": "configver", "type": "int", "value": "2"}
@@ -88,6 +89,7 @@ assert "19" in ids, ids
 pa = root.find("./property[@name=\"plugins\"]/property[@name=\"plugin-19\"]")
 assert pa is not None and pa.attrib == {"name": "plugin-19", "type": "string", "value": "pulseaudio"}
 assert pa.find("./property[@name=\"enable-keyboard-shortcuts\"]") is None
+assert xml_text.splitlines().count("    <property name=\"plugin-19\" type=\"string\" value=\"pulseaudio\"/>") == 1
 ' || fail "xfce4-panel.xml check"
 
 # 5) 회귀 시험. 서로 독립이라 동시에 돌리고 결과만 모은다.

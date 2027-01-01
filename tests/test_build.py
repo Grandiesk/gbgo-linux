@@ -843,6 +843,24 @@ esac
                 self.assertFails(run(self.verify))
                 path.write_bytes(data)
                 path.chmod(mode)
+        for name in ('usr/bin/xfce4-panel', 'usr/share/xfce4/panel/plugins/pulseaudio.desktop',
+                     'usr/lib/aarch64-linux-gnu/xfce4/panel/plugins/libpulseaudio-plugin.so'):
+            path = R / name
+            saved = path.rename(path.with_suffix('.saved'))
+            for kind in ('directory', 'symlink'):
+                with self.subTest(name=name, kind=kind):
+                    if kind == 'directory':
+                        path.mkdir()
+                    else:
+                        path.symlink_to(saved)
+                    try:
+                        self.assertFails(run(self.verify))
+                    finally:
+                        if kind == 'directory':
+                            path.rmdir()
+                        else:
+                            path.unlink()
+            saved.rename(path)
         for pkg in ('fcitx5-frontend-qt5', 'fcitx5-frontend-qt6', 'xfce4-pulseaudio-plugin'):
             status.write_text(packages.replace(pkg, 'other'))
             self.assertFails(run(self.verify))

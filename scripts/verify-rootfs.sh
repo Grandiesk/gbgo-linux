@@ -19,14 +19,17 @@ xfce_packages() {
   [ -n "$states" ]
 }
 xfce_files() {
+  for panel_file in usr/bin/xfce4-panel usr/share/xfce4/panel/plugins/pulseaudio.desktop \
+                    usr/lib/aarch64-linux-gnu/xfce4/panel/plugins/libpulseaudio-plugin.so; do
+    [ -f "$R/$panel_file" ] && [ -s "$R/$panel_file" ] &&
+      [ "$(realpath -e "$R/$panel_file")" = "$R/$panel_file" ] || return 1
+  done
   for tool in sbin/lightdm lib/xorg/Xorg bin/startxfce4 bin/xfce4-session bin/xfce4-terminal bin/xfce4-panel \
               bin/im-config bin/fcitx5 bin/pulseaudio bin/pactl bin/glxinfo bin/xfconf-query; do
     [ -x "$R/usr/$tool" ] || return 1
   done
   [ -s "$R/usr/share/xsessions/xfce.desktop" ] &&
     [ -s "$R/usr/share/xgreeters/lightdm-gtk-greeter.desktop" ] &&
-    [ -s "$R/usr/share/xfce4/panel/plugins/pulseaudio.desktop" ] &&
-    [ -s "$R/usr/lib/aarch64-linux-gnu/xfce4/panel/plugins/libpulseaudio-plugin.so" ] &&
     [ -s "$R/etc/X11/Xsession.d/70im-config_launch" ] &&
     [ -s "$R/etc/pulse/default.pa" ]
 }

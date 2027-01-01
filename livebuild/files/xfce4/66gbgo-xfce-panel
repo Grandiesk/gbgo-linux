@@ -3,8 +3,9 @@
 # 기본 패널을 배치한다. 기존 ~/.config/xfce4 안의 다른 파일과 기존 xfce4-panel.xml 은 절대 덮어쓰지 않으며
 # 실패해도 로그인을 막지 않는다.
 (
-  [ -x /usr/bin/xfce4-panel ] || exit 0
-  [ -s /usr/share/xfce4/panel/plugins/pulseaudio.desktop ] || exit 0
+  [ -f /usr/bin/xfce4-panel ] && [ -x /usr/bin/xfce4-panel ] || exit 0
+  [ -f /usr/share/xfce4/panel/plugins/pulseaudio.desktop ] &&
+    [ -s /usr/share/xfce4/panel/plugins/pulseaudio.desktop ] || exit 0
   set -f
   set -- ${STARTUP:-}
   base=${1:-}
@@ -41,7 +42,29 @@
   if [ ! -d "$xd" ]; then mkdir -- "$xd" 2>/dev/null && mk_xd=1 || [ -d "$xd" ] || exit 1; fi
   if [ ! -d "$xd/xfconf" ]; then mkdir -- "$xd/xfconf" 2>/dev/null && mk_xfconf=1 || [ -d "$xd/xfconf" ] || exit 1; fi
   if [ ! -d "$dir" ]; then mkdir -- "$dir" 2>/dev/null && mk_dir=1 || [ -d "$dir" ] || exit 1; fi
+  # mkdir 경합 중 링크로 바뀐 경로는 거부한다. 임시 파일과 게시 대상은
+  # 확인한 작업 디렉터리에 상대적으로 열어 이후 상위 경로 변경을 따라가지 않는다.
+  cd -P "$dir" || exit 1
+  [ "$(pwd -P)" = "$dir" ] || exit 0
+  dst=./xfce4-panel.xml
   [ ! -e "$dst" ] && [ ! -L "$dst" ] || exit 0
-  tmp=$(mktemp "$dir/.xfce4-panel.xml.XXXXXXXX") || exit 1
-  cat "$src" > "$tmp" && ln -T -- "$tmp" "$dst" 2>/dev/null || [ -e "$dst" ] || exit 1
+  tmp=$(mktemp ./.xfce4-panel.xml.XXXXXXXX) || exit 1
+  # triggerhappy + gbgo-volume 이 활성이면 플러그인이 시작 시 true 를 저장하기 전에 false 를 미리 넣는다.
+  # 비활성·미설치 환경에서는 속성을 비워 두어 Xfce 기본 음량 키 처리를 유지한다.
+  if [ -f /usr/local/sbin/gbgo-volume ] && [ -x /usr/local/sbin/gbgo-volume ] &&
+     systemctl is-active --quiet triggerhappy.service 2>/dev/null; then
+    awk '
+      $0 == "    <property name=\"plugin-19\" type=\"string\" value=\"pulseaudio\"/>" {
+        print "    <property name=\"plugin-19\" type=\"string\" value=\"pulseaudio\">"
+        print "      <property name=\"enable-keyboard-shortcuts\" type=\"bool\" value=\"false\"/>"
+        print "    </property>"
+        found = 1
+        next
+      }
+      { print }
+      END { if (!found) exit 1 }
+    ' < "$src" > "$tmp"
+  else
+    cat "$src" > "$tmp"
+  fi && [ -s "$tmp" ] && ln -T -- "$tmp" "$dst" 2>/dev/null || [ -e "$dst" ] || exit 1
 ) || true
