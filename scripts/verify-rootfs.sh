@@ -132,6 +132,14 @@ chk "LTE 모듈 순서"            "[ -x $R/usr/local/sbin/gbgo-modload ] && mod
 chk "LTE 펌웨어"               "[ -s $R/lib/firmware/qcom/sc7180/samsung/galaxy-book-go-lte/qcmpss7180_BTU.mbn ] && [ -s $R/lib/firmware/qcom/sc7180/samsung/galaxy-book-go-lte/ipa_fws.elf ]"
 chk "LTE 서비스 활성"          "enabled $R qrtr-ns tqftpserv rmtfs ModemManager NetworkManager gbgo-modload"
 chk "LTE 상태 도구"            "[ -x $R/usr/local/bin/gbgo-lte-status ] && cmp /opt/gbgo-remote/livebuild/files/gbgo-lte-status $R/usr/local/bin/gbgo-lte-status"
+check_lte_history_file() {
+  [ -f "$3" ] && [ ! -L "$3" ] && [ "$(stat -c '%u:%g:%a' "$3")" = "0:0:$1" ] && cmp -s "$2" "$3"
+}
+lte_history_ready() {
+  lte_history_files check_lte_history_file "$R" &&
+    [ "$(readlink "$R/etc/systemd/system/timers.target.wants/gbgo-lte-history.timer")" = /etc/systemd/system/gbgo-lte-history.timer ]
+}
+chk "LTE 이력 타이머 한 벌" "lte_history_ready"
 chk "timesyncd 활성"           "ls $R/etc/systemd/system/*/systemd-timesyncd.service"
 chk "ping capability"          "getcap $R/usr/bin/ping | grep -q cap_net_raw"
 lid_conf=$R/etc/systemd/logind.conf.d/gbgo-lid.conf

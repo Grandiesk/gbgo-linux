@@ -95,6 +95,34 @@ install_bt_addr() {
   bt_addr_files install_bt_addr_file "$1" || die "bt-addr 설치 실패"
 }
 
+# 여러 부팅의 모뎀 초기화·정지 오류 요약을 root 전용 파일(/var/log/gbgo/lte-history.tsv)에 남긴다.
+lte_history_files() (
+  while read -r mode src dst; do
+    "$1" "$mode" "/opt/gbgo-remote/livebuild/files/$src" "$2/$dst" || return 1
+  done <<'EOF'
+755 gbgo-lte-status usr/local/bin/gbgo-lte-status
+644 gbgo-lte-history.service etc/systemd/system/gbgo-lte-history.service
+644 gbgo-lte-history.timer etc/systemd/system/gbgo-lte-history.timer
+EOF
+)
+
+install_lte_history_file() {
+  [ "$(realpath -m "$3")" = "$3" ] || die "lte-history 설치 경로에 링크가 있음: $3"
+  install -DT -o 0 -g 0 -m "$1" "$2" "$3"
+}
+
+install_lte_history() {
+  wants=$1/etc/systemd/system/timers.target.wants
+  [ "$(realpath -m "$wants")" = "$wants" ] || die "lte-history 활성화 경로에 링크가 있음"
+  link=$wants/gbgo-lte-history.timer
+  if [ -e "$link" ] || [ -L "$link" ]; then
+    [ "$(readlink "$link")" = /etc/systemd/system/gbgo-lte-history.timer ] || die "잘못된 lte-history 링크: $link"
+  fi
+  lte_history_files install_lte_history_file "$1" || die "lte-history 설치 실패"
+  # 빌드 중에는 실행하지 않고 다음 부팅부터 타이머로 기록한다.
+  systemctl --root="$1" enable gbgo-lte-history.timer
+}
+
 # 새 루트(10)와 기존 루트(28)가 같은 선택 패키지와 로그인 설정을 쓴다.
 XFCE_PACKAGES="lightdm lightdm-gtk-greeter xfce4 xfce4-terminal xserver-xorg xserver-xorg-input-libinput xauth mate-polkit im-config fcitx5-frontend-gtk3 fcitx5-frontend-qt5 fcitx5-frontend-qt6 pulseaudio mesa-utils chromium fcitx5 fcitx5-hangul fonts-noto-cjk triggerhappy"
 XFCE_CONF=etc/lightdm/lightdm.conf.d/90-gbgo-xfce.conf

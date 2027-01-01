@@ -499,7 +499,7 @@ printf '%s|%s|%s|%s|%s\\n' "${{XMODIFIERS:-}}" "${{GTK_IM_MODULE:-}}" "${{QT_IM_
 # 지어낸 값이다. 어떤 경우에도 상태 도구의 출력에 나오면 안 된다.
 SECRETS = ('990000000000001', '8900000000000000001', '001010000000001', '+10000000000', 'secret-apn', 'secret-user',
            'secret-pass', 'secret-profile', 'secret-operator', '00101', '192.0.2.77', '2001:db8::77', '192.0.2.53', '2001:db8::53', '192.0.2.1',
-           'enx020000000001', 'wwx020000000002')
+           'enx020000000001', 'wwx020000000002', 'test@example.invalid', '02:00:00:00:00:fe')
 MM = '/org/freedesktop/ModemManager1'
 
 
@@ -507,9 +507,16 @@ class LteStatus(Scripts):
     def setUp(self):
         super().setUp()
         self.f = self.script('lte-status')
+        self.boot_id = MOCK / 'boot_id'
+        self.boot_id.write_text('11111111-2222-4333-8444-555555555555\n')
+        self.hist_dir = MOCK / 'varlog-gbgo'
+        self.hist_file = self.hist_dir / 'lte-history.tsv'
         self.f.write_text(self.f.read_text()
                           .replace('/run/gbgo-logdir', str(MOCK / 'gbgo-logdir'))
-                          .replace('/run/stages.txt', str(MOCK / 'stages.txt')))
+                          .replace('/run/stages.txt', str(MOCK / 'stages.txt'))
+                          .replace('/proc/sys/kernel/random/boot_id', str(self.boot_id))
+                          .replace('/var/log/gbgo/lte-history.tsv', str(self.hist_file))
+                          .replace('/var/log/gbgo', str(self.hist_dir)))
         self.rp = MOCK / 'rproc/remoteproc0'
         self.rp.mkdir(parents=True)
         (self.rp / 'name').write_text('modem\n')
@@ -737,6 +744,41 @@ class LteStatus(Scripts):
         self.rcs = {'dmesg': 1}
         self.check(0, '이번 부팅 모뎀 정지 오류: 확정할 수 없음 (커널 로그 조회 불가)')
 
+    def test_history_modem_only(self):
+        self.klog = [
+            '[ 12.100000] test kernel: qcom_q6v5_pas 62400000.remoteproc: DOG detects stalled initialization',
+            '[ 13.000000] test kernel: remoteproc remoteproc1: remote processor modem is now up',
+            '[-2.000000] qcom_q6v5_pas 4080000.remoteproc: DOG detects stalled initialization',
+        ]
+        self.rmtfs_restarts = '1\n2'
+        self.check(0, '이번 부팅 모뎀 정지 오류: 0회 (최초 기동 13.0초)',
+                   'rmtfs 재시작: 확정할 수 없음')
+        self.klog = ['[ 14.000000] test kernel: qcom_q6v5_pas 4080000.remoteproc: DOG detects stalled initialization',
+                     '[ 13.900000] test kernel: remoteproc remoteproc1: remote processor modem is now up']
+        self.check(0, '이번 부팅 모뎀 정지 오류: 1회 (마지막 14.0초, 복구 미확인)')
+
+    def test_history_latest_modload(self):
+        self.stages += ['42.00 modload start (test) kernel test', '43.00 FAILED ipa',
+                        '44.00 loaded qcom_q6v5_pas', '45.00 modem after rmtfs (1s): runningX']
+        self.check(0, '이번 부팅 초기화 단계: IPA 없음, 모뎀 모듈 44.0초, 모뎀 기동 없음')
+        self.stages.append('46.00 modem after direct start (1s): running')
+        self.check(0, '이번 부팅 초기화 단계: IPA 없음, 모뎀 모듈 44.0초, 모뎀 기동 46.0초')
+
+    def test_history_invalid_and_failed_sources(self):
+        self.klog = ['[' + '9' * 400 + '] qcom_q6v5_pas 4080000.remoteproc: DOG detects stalled initialization']
+        self.dmesg = ['[ 10.000000] remoteproc remoteproc1: remote processor modem is now up']
+        self.check(0, '이번 부팅 모뎀 정지 오류: 0회 (최초 기동 10.0초)')
+        self.klog = ['[ 22.000000] partial']
+        self.rcs = {'journalctl': 1, 'mmcli': 1}
+        self.check(2, '이번 부팅 모뎀 정지 오류: 0회 (최초 기동 10.0초)')
+
+    def test_large_live_counts(self):
+        self.addr4 = ' inet\n' * 10000
+        self.dns = ['IP4.DNS[1]:test'] * 10000
+        self.check(0, 'IPv4 주소: 9999개 초과', 'DNS 서버: 9999개 초과')
+        self.modem['modem.generic.access-technologies.length'] = '9' * 40
+        self.check(2, '확인 불가: 접속 기술')
+
     def test_history_unavailable_keeps_exit_code(self):
         self.rcs = {'journalctl': 1, 'dmesg': 1, 'systemctl': 1}
         self.stages = None
@@ -786,6 +828,121 @@ class LteStatus(Scripts):
         # 경로 이탈(..) 이 든 logdir 는 무시한다.
         (MOCK / 'gbgo-logdir').write_text(str(logdir) + '/../custom-logdir\n')
         self.check(0, '이번 부팅 초기화 단계: 확정할 수 없음 (stages.txt 없음)')
+        (MOCK / 'gbgo-logdir').write_text(str(logdir) + '\n')
+        (logdir / 'stages.txt').rename(logdir / 'other')
+        (logdir / 'stages.txt').symlink_to('other')
+        self.stages = ['51.00 loaded ipa']
+        self.check(0, '이번 부팅 초기화 단계: IPA 51.0초, 모뎀 모듈 없음, 모뎀 기동 없음')
+
+    def test_save_format_dedup_and_multiboot(self):
+        import hashlib
+        self.mock('id', 'echo 0')
+        # 1) 첫 저장: 정지 0회, 조용한 성공, 0600 권한, 원본 boot_id 미노출
+        bid1 = 'aaaaaaaa-1111-4222-8333-bbbbbbbbbbbb'
+        self.boot_id.write_text(bid1 + '\n')
+        p = self.status('--save')
+        self.assertEqual((p.returncode, p.out), (0, ''))
+        self.assertTrue(self.hist_file.is_file())
+        self.assertEqual(self.hist_file.stat().st_mode & 0o777, 0o600)
+        raw = self.hist_file.read_text()
+        self.assertNotIn(bid1, raw)
+        self.assertNotRegex(raw, r'[0-9]{5}')
+        lines = raw.splitlines()
+        self.assertEqual(len(lines), 2)
+        h1 = hashlib.sha256(f'gbgo-lte-history\n{bid1}\n'.encode()).hexdigest()
+        tag1 = f'b-{h1[:4]}-{h1[4:8]}'
+        cols = lines[1].split('\t')
+        self.assertEqual(len(cols), 13)
+        self.assertEqual((cols[0], cols[2], cols[3], cols[4], cols[5], cols[6], cols[7], cols[8], cols[9], cols[10], cols[11], cols[12]),
+                         (tag1, 'running', '0', '-', '-', '-', '32.1s', '0', '30.5s', '31.7s', '32.1s', '0'))
+        # 2) 같은 부팅에서 정지 오류 발생 후 다시 --save: 중복 행 없이 제자리 갱신
+        self.klog = [
+            '[   32.100000] remoteproc remoteproc0: remote processor modem is now up',
+            '[   80.312000] qcom_q6v5_pas 4080000.remoteproc: fatal error received: DOG detects stalled initialization',
+            '[   80.315000] remoteproc remoteproc0: crash detected in modem: type fatal error',
+            '[   80.824000] remoteproc remoteproc0: remote processor modem is now up',
+        ]
+        self.rmtfs_restarts = '2'
+        self.assertEqual(self.status('--save').returncode, 0)
+        lines = self.hist_file.read_text().splitlines()
+        self.assertEqual(len(lines), 2)
+        cols = lines[1].split('\t')
+        self.assertEqual((cols[0], cols[3], cols[4], cols[5], cols[6], cols[8], cols[12]),
+                         (tag1, '1', '80.3s', '80.8s', '0.5s', '1', '2'))
+        # 3) 재부팅(새 boot_id): 두 번째 행 추가
+        bid2 = 'cccccccc-4444-4555-8666-dddddddddddd'
+        self.boot_id.write_text(bid2 + '\n')
+        self.klog = ['[   31.000000] remoteproc remoteproc0: remote processor modem is now up']
+        self.rmtfs_restarts = '0'
+        self.assertEqual(self.status('--save').returncode, 0)
+        lines = self.hist_file.read_text().splitlines()
+        self.assertEqual(len(lines), 3)
+        self.assertEqual(lines[1].split('\t')[0], tag1)
+        self.assertNotEqual(lines[2].split('\t')[0], tag1)
+        # 기본 동작(인자 없음)과 종료 코드는 변하지 않는다.
+        self.check(0, '모뎀: connected', '이번 부팅 모뎀 정지 오류: 0회 (최초 기동 31.0초)')
+
+    def test_save_permissions_errors_and_symlinks(self):
+        # 잘못된 인자 조합은 64
+        self.assertEqual(self.status('--save', 'extra').returncode, 64)
+        # 비관리자는 거부, 파일 미생성
+        self.mock('id', 'echo 1000')
+        p = self.status('--save')
+        self.assertEqual(p.returncode, 1)
+        self.assertFalse(self.hist_file.exists())
+        # root 전환 후 잘못된 boot_id 거부
+        self.mock('id', 'echo 0')
+        for bad in ('', 'not-a-uuid\n', '11111111-2222-4333-8444-555555555555\nextra\n'):
+            with self.subTest(bad=bad):
+                self.boot_id.write_text(bad)
+                self.assertEqual(self.status('--save').returncode, 1)
+        self.boot_id.write_text('11111111-2222-4333-8444-555555555555\n')
+        # 심볼릭 링크 거부(외부 파일 보호)
+        outside = MOCK / 'outside-history'
+        self.hist_dir.symlink_to(outside)
+        self.assertEqual(self.status('--save').returncode, 1)
+        self.assertFalse(outside.exists())
+        self.hist_dir.unlink()
+        self.hist_dir.mkdir()
+        self.hist_file.symlink_to(outside)
+        self.assertEqual(self.status('--save').returncode, 1)
+        self.assertFalse(outside.exists())
+        self.hist_file.unlink()
+        # 로그·stages·systemctl 모두 조회 불가해도 unknown 으로 안전 저장(종료 0)
+        self.rcs = {'journalctl': 1, 'dmesg': 1, 'systemctl': 1}
+        self.stages = None
+        self.assertEqual(self.status('--save').returncode, 0)
+        cols = self.hist_file.read_text().splitlines()[1].split('\t')
+        self.assertEqual(cols[3:], ['unknown'] * 10)
+        # 파일 쓰기 실패 시 오류 전파
+        self.mock('mv', 'exit 1')
+        self.assertEqual(self.status('--save').returncode, 1)
+
+    def test_save_rotation_and_hides_secrets(self):
+        self.mock('id', 'echo 0')
+        # 행 수 상한을 2로 낮춰 회전 확인
+        self.f.write_text(self.f.read_text().replace('HISTORY_MAX_ROWS=200', 'HISTORY_MAX_ROWS=2'))
+        leak = ' '.join(SECRETS)
+        self.klog = [
+            f'[ 9999.960000] qcom_q6v5_pas 4080000.remoteproc: DOG detects stalled initialization {leak}',
+            f'[10000.500000] remoteproc remoteproc0: remote processor modem is now up {leak}',
+        ]
+        self.stages = ['30.50 loaded ipa', f'31.00 {leak}', '31.70 loaded qcom_q6v5_pas']
+        self.rmtfs_restarts = SECRETS[0]
+        for n in ('1', '2', '3'):
+            self.boot_id.write_text(f'{n*8}-{n*4}-4{n*3}-8{n*3}-{n*12}\n')
+            self.assertEqual(self.status('--save').returncode, 0)
+        rot = Path(str(self.hist_file) + '.1')
+        self.assertTrue(rot.is_file())
+        self.assertEqual(len(rot.read_text().splitlines()), 3)      # 헤더 + 2부팅
+        self.assertEqual(len(self.hist_file.read_text().splitlines()), 2)  # 헤더 + 3번째 부팅
+        for path in (rot, self.hist_file):
+            text = path.read_text()
+            for s in SECRETS:
+                self.assertNotIn(s, text)
+            self.assertNotRegex(text, r'[0-9]{5}')
+        cols = self.hist_file.read_text().splitlines()[1].split('\t')
+        self.assertEqual((cols[4], cols[5], cols[6], cols[12]), ('2h46m40s', '2h46m41s', '0.5s', '>9999'))
 
 
 class BtAddr(Scripts):

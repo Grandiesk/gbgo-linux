@@ -20,6 +20,10 @@ FCITX_HOOK = 'etc/X11/Xsession.d/65gbgo-fcitx5-profile'
 BT_ADDR_BIN = 'usr/local/sbin/gbgo-bt-addr'
 BT_ADDR_UNIT = 'etc/systemd/system/gbgo-bt-addr.service'
 BT_ADDR_LINK = 'etc/systemd/system/multi-user.target.wants/gbgo-bt-addr.service'
+LTE_HIST_BIN = 'usr/local/bin/gbgo-lte-status'
+LTE_HIST_SVC = 'etc/systemd/system/gbgo-lte-history.service'
+LTE_HIST_TMR = 'etc/systemd/system/gbgo-lte-history.timer'
+LTE_HIST_LINK = 'etc/systemd/system/timers.target.wants/gbgo-lte-history.timer'
 LID = 'etc/systemd/logind.conf.d/gbgo-lid.conf'
 LID_POLICY = ('[Login]\nHandleLidSwitch=suspend\nHandleLidSwitchExternalPower=suspend\n'
               'HandleLidSwitchDocked=ignore\n')
@@ -187,6 +191,11 @@ exit {rc}
             self.assertTrue((R / BT_ADDR_BIN).is_file())
             self.assertTrue((R / BT_ADDR_UNIT).is_file())
             self.assertFalse((R / BT_ADDR_LINK).exists() or (R / BT_ADDR_LINK).is_symlink())
+            self.assertTrue((R / LTE_HIST_BIN).is_file())
+            self.assertTrue((R / LTE_HIST_SVC).is_file())
+            self.assertTrue((R / LTE_HIST_TMR).is_file())
+            self.assertTrue((R / LTE_HIST_LINK).is_symlink())
+            self.assertEqual(str((R / LTE_HIST_LINK).readlink()), '/' + LTE_HIST_TMR)
         self.assertEqual((R / 'etc/systemd/system/default.target').readlink().name, 'multi-user.target')
         self.assertFails(run(LB / '10-rootfs.sh', env={'GBGO_XFCE': 'yes'}))
         self.assertTrue((R / SEAT).is_file())
@@ -771,6 +780,11 @@ esac
         self.assertTrue((R / BT_ADDR_BIN).is_file())
         self.assertTrue((R / BT_ADDR_UNIT).is_file())
         self.assertFalse((R / BT_ADDR_LINK).exists() or (R / BT_ADDR_LINK).is_symlink())
+        self.assertTrue((R / LTE_HIST_BIN).is_file())
+        self.assertTrue((R / LTE_HIST_SVC).is_file())
+        self.assertTrue((R / LTE_HIST_TMR).is_file())
+        self.assertTrue((R / LTE_HIST_LINK).is_symlink())
+        self.assertEqual(str((R / LTE_HIST_LINK).readlink()), '/' + LTE_HIST_TMR)
         cmd = next(l.split() for l in (MOCK / 'xfce-apt.log').read_text().splitlines() if ' install ' in l)
         self.assertIn('--no-install-recommends', cmd)
         self.assertIn('--no-remove', cmd)
@@ -1136,6 +1150,61 @@ class Verify(Base):
                 link.symlink_to('/etc/systemd/system/gbgo-bt-addr.service')
                 self.assertFails(run(verify))
                 link.unlink()
+        self.assertOk(run(verify))
+
+    def test_lte_history(self):
+        make_rootfs()
+        verify = keep_checks('LTE 이력 타이머')
+        self.assertFails(run(verify))
+        install = MOCK / 'install-lte-history'
+        install.write_text(f'set -eu\n. {LB}/build-lib.sh\ninstall_lte_history {R}\n')
+        self.assertOk(run(install))
+        self.assertOk(run(install))
+        self.assertOk(run(verify))
+        files = {LTE_HIST_BIN: ('gbgo-lte-status', 0o755),
+                 LTE_HIST_SVC: ('gbgo-lte-history.service', 0o644),
+                 LTE_HIST_TMR: ('gbgo-lte-history.timer', 0o644)}
+        for dst, (src, mode) in files.items():
+            with self.subTest(dst=dst):
+                f = R / dst
+                self.assertTrue(f.is_file() and not f.is_symlink())
+                self.assertEqual((f.stat().st_uid, f.stat().st_gid, f.stat().st_mode & 0o777), (0, 0, mode))
+                text = (LB / 'files' / src).read_text()
+                self.assertEqual(f.read_text(), text)
+                f.chmod(0o600)
+                self.assertFails(run(verify))
+                f.chmod(mode)
+                f.write_text(text + '# modified\n')
+                self.assertFails(run(verify))
+                f.unlink()
+                self.assertFails(run(verify))
+                self.assertOk(run(install))
+        self.assertEqual(ini_sections(R / LTE_HIST_SVC), {
+            'Unit': {'Description': 'Record sanitized LTE boot modem history', 'After': 'local-fs.target'},
+            'Service': {'Type': 'oneshot', 'ExecStart': '/usr/local/bin/gbgo-lte-status --save'}})
+        self.assertEqual(ini_sections(R / LTE_HIST_TMR), {
+            'Unit': {'Description': 'Periodically record sanitized LTE boot modem history'},
+            'Timer': {'OnBootSec': '2min', 'OnUnitActiveSec': '15min', 'AccuracySec': '1min'},
+            'Install': {'WantedBy': 'timers.target'}})
+        link = R / LTE_HIST_LINK
+        link.unlink()
+        self.assertFails(run(verify))
+        link.symlink_to('/etc/systemd/system/gbgo-lte-history.service')
+        self.assertFails(run(verify))
+        self.assertFails(run(install))
+        link.unlink()
+        self.assertOk(run(install))
+        self.assertOk(run(verify))
+        outside = MOCK / 'outside-lte-hist'
+        for dst in files:
+            target = R / dst
+            target.unlink()
+            target.symlink_to(outside)
+            self.assertFails(run(verify))
+            self.assertFails(run(install))
+            self.assertFalse(outside.exists())
+            target.unlink()
+            self.assertOk(run(install))
         self.assertOk(run(verify))
 
     def test_lte_firmware(self):

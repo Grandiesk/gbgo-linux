@@ -45,6 +45,7 @@ install_audio "$NEW"
 install_preload "$NEW"
 install_fcitx5_profile "$NEW"
 install_bt_addr "$NEW"
+install_lte_history "$NEW"
 
 # 빌드 PC 이름을 남기지 않고, 새 루트의 링크도 따라 쓰지 않는다.
 rm -f "$NEW/etc/hostname"
