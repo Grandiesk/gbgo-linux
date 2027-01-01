@@ -99,6 +99,8 @@ MUTANTS = [
     ('모듈 순서 검사에서 주석을 호출로 인정', 'scripts/verify-rootfs.sh', 's/^[[:space:]]*#.*//; ', 's/^[[:space:]]*# //; ', 'build', "test_modload_order"),
     ('모듈 이름이 있기만 하면 통과', 'scripts/verify-rootfs.sh', '[ "$mo" = "msm rmtfs_mem ipa qcom_q6v5_pas " ]', 'case "$mo" in *ipa*) ;; *) return 1 ;; esac', 'build', 'test_modload_order'),
     ('마스크된 서비스를 활성으로 인정', 'scripts/verify-rootfs.sh', ' && [ "$(readlink "$en_r/etc/systemd/system/$en_s.service")" != /dev/null ]', '', 'build', 'test_lte_services'),
+    ('부팅 음량 60% 인상', LB + 'files/gbgo-modload', 'sset "$C" 0%', 'sset "$C" 60%', 'userspace', 'test_modload_audio'),
+    ('부팅 음량 복원값 무시', LB + 'files/gbgo-modload', 'if ! amixer -c0 sget', 'if amixer -c0 sget', 'userspace', 'test_modload_audio'),
     ('오디오 잭 CARD 누락', LB + 'files/audio/gbgo-audio-routes.sh', 'iface=CARD,name=', 'name=', 'userspace', 'test_audio_routes'),
     ('헤드폰 전환 때 스피커 연결 유지', LB + 'files/audio/gbgo-audio-routes.sh', "a 'TERT_MI2S_RX Audio Mixer MultiMedia1' off", ':', 'userspace', 'test_audio_routes'),
     ('오디오 sink 음소거 누락', LB + 'files/audio/gbgo-volume', 'pulse set-sink-mute "$sink" toggle', ':', 'userspace', 'test_audio_pulse'),

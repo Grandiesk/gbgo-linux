@@ -855,10 +855,19 @@ esac
 class Verify(Base):
     def test_audio_files(self):
         make_rootfs()
-        verify = keep_checks('오디오 한 벌')
+        verify = keep_checks('오디오 한 벌', 'modload: alsa')
         self.assertFails(run(verify))
         install = MOCK / 'install-audio'
         install.write_text(f'set -eu\n. {LB}/build-lib.sh\ninstall_audio {R}\n')
+        self.assertOk(run(install))
+        self.assertOk(run(verify))
+        modload = R / 'usr/local/sbin/gbgo-modload'
+        self.assertEqual(modload.stat().st_mode & 0o777, 0o755)
+        modload.chmod(0o644)
+        self.assertFails(run(verify))
+        modload.chmod(0o755)
+        modload.write_text(modload.read_text() + 'amixer -c0 -q sset Master 60%\n')
+        self.assertFails(run(verify))
         self.assertOk(run(install))
         self.assertOk(run(verify))
         conf = R / 'etc/asound.conf'

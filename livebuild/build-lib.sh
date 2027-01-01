@@ -15,10 +15,13 @@ install_audio_file() {
 }
 
 install_audio() {
+  modload=$1/usr/local/sbin/gbgo-modload
+  [ "$(realpath -m "$modload")" = "$modload" ] || die "모듈 적재 경로에 링크가 있음"
   install_audio_file "$1" asound.conf etc/asound.conf 644
   install_audio_file "$1" gbgo-volume usr/local/sbin/gbgo-volume 755
   install_audio_file "$1" gbgo-audio-routes.sh usr/local/sbin/gbgo-audio-routes 755
   install_audio_file "$1" gbgo-keys.conf etc/triggerhappy/triggers.d/gbgo-keys.conf 644
+  install -DT -m 755 /opt/gbgo-remote/livebuild/files/gbgo-modload "$modload"
 }
 
 # 새 루트(10)와 기존 루트(28)가 같은 선택 패키지와 로그인 설정을 쓴다.

@@ -1,0 +1,64 @@
+# 전체 검수 리포트 (2027-01-01)
+
+- **검수 대상**: `Grandiesk/gbgo-linux` 작업트리 (`main` 기준 `280212d`, A20 미커밋 변경 포함)
+- **검수 수행**: Neon (C 전체 검수 턴, 이 PC 로컬 파일·시험만 수행; 노트북 원격 조작·비공개 빌드 경로 수정 없음)
+- **최종 판정**: **문제 없음 (반영·푸시 가능)** — 차단 결함 0건, 경미 문서 누락 1건 수정 완료, 전체 엄격 시험 및 관련 변이 시험 통과.
+
+## 1. 검수 범위와 방법
+
+1. **작업트리 및 A20 미커밋 변경 검토**: `git status -u`, `git diff --stat`, `git diff --check`, 전체 diff 및 신규 `livebuild/files/gbgo-modload` 코드·시험·변이 항목을 줄 단위로 검토했다.
+2. **문서–구현 정합성 대조**: `PLAN.md`(Phase 0~4, 확인된 문제와 보류한 일, 실기 확인됨/남음 구분), `README.md`, `docs/build-record.md`, `docs/kernel-update.md`, `docs/gbgo-live-packages.tsv`, `docs/windows-drivers.md`를 실제 코드·검사 스크립트·테스트 이름·상대 링크와 대조했다.
+3. **보안·비공개 경계 전수 검사**: 추적 파일 73개와 신규 `livebuild/files/gbgo-modload` 등 총 74개 파일을 대상으로 개인키, SSH 공개키, 토큰, MAC 주소, 빌드 PC 호스트명·사용자명, 사설 IP(`192.168.*`), 전화번호 패턴, `dts/build-out/` 추적 여부, 줄바꿈(LF) 및 파일 모드를 검사했다.
+4. **자동 시험 및 변이 검증**:
+   - `GBGO_TEST_STRICT=1 sh scripts/test.sh` 전체 실행 (0 건너뜀 확인)
+   - `scripts/verify-rootfs.sh`의 `modload_order` 함수를 실제 `livebuild/files/gbgo-modload`에 직접 적용
+   - `python tests/mutants.py 부팅` 실행 (A20 부팅 음량 변이 2건 포함 6건)
+5. **규칙 준수·커밋 이력 검토**: `git log --merges`, 전체 24개 커밋 제목·날짜·대용량 파일 여부, 원격 `origin/main` 일치 여부를 확인했다.
+
+## 2. 실행 명령과 결과 요약
+
+| 검사 항목 | 실행 내용 | 결과 |
+| --- | --- | --- |
+| 공백·서식 검사 | `git diff --check` | 오류 없음 |
+| 마크다운 상대 링크 | 전 문서(`*.md`) 상대 경로 존재 확인 | 깨진 링크 0건 |
+| 시크릿·MAC·개인정보 스캔 | 추적·신규 74개 파일 정규식 전수 검사 | 검출 0건 (`tests/test_userspace.py`의 합성 시험 상수 제외) |
+| `dts/build-out/` 제외 | `git ls-files` 및 디렉터리 확인 | 추적 0건, 6개 파일 원형 보존 |
+| 줄바꿈(LF) 확인 | `livebuild/files/gbgo-modload` 바이트 확인 | `CRLF=False` |
+| LTE 모듈 순서 검증 | `modload_order livebuild/files/gbgo-modload` | `MODLOAD_ORDER_OK` |
+| 전체 회귀 시험 | `GBGO_TEST_STRICT=1 sh scripts/test.sh` | **`test.sh: OK (건너뜀 0)`** (`build` 59, `esp` 8, `drivers` 8, `userspace` 21, `flash` 53, `setup-*` 13개 스위트 모두 실패 0, 2m52s) |
+| 변이 시험(부팅 계열) | `python tests/mutants.py 부팅` | **결함 6개 중 검출 6개, 놓침 0개** (`부팅 음량 60% 인상`, `부팅 음량 복원값 무시` 포함) |
+| 커밋 이력 청결성 | `git log --merges`, 전체 커밋 제목·파일 크기 | 병합 커밋 0건, 24개 커밋 모두 영어 명령형 제목, 바이너리·이미지 미포함 |
+
+## 3. 항목별 판정
+
+### 3.1 A20 미커밋 변경 (`livebuild/files/gbgo-modload` 등) — **문제 없음**
+- **보안·정제**: 공개 `livebuild/files/gbgo-modload`에는 진단용 ESP 훅(`gbgo-hook.sh`) 자동 실행, 마지막 저널·네트워크 주소 복사, 비밀번호·키·MAC·기기별 식별자가 포함되지 않았다.
+- **부팅 음량 안전성**: 옛 `Master` 60% 인상을 제거했고, `alsactl restore 0` 뒤 복원된 `GBGO Softvol`(0% 포함)을 덮어쓰지 않는다. 컨트롤이 없을 때만 `timeout 5 aplay`로 1초 무음을 보내 컨트롤을 생성하고, `aplay`가 실패해도 `0%` 설정을 시도하며 실패 시 로그(`FAILED`)와 표준 오류 경고를 남기고 Wi-Fi 적재를 계속한다.
+- **검사·시험 정합성**: `livebuild/build-lib.sh`의 `install_audio`가 심볼릭 링크 경로를 거부한 뒤 `755` 권한으로 `gbgo-modload`를 설치하며, `scripts/verify-rootfs.sh`의 `modload: alsa`와 `LTE 모듈 순서`를 모두 통과한다. `tests/test_build.py`, `tests/test_userspace.py`, `tests/mutants.py`가 정상·오류·회귀 경로를 검증한다.
+
+### 3.2 문서 정합성 (`PLAN.md`, `README.md`, `docs/*`) — **경미 1건 발견 후 수정 완료**
+- **발견(경미)**: `PLAN.md`의 "확인된 문제와 보류한 일 > 비공개 빌드의 덮개·오디오 설정" 문장이 `verify-rootfs.sh`의 거부 항목으로 `오디오 한 벌`만 적고 A20이 강화한 `modload: alsa`를 빠뜨리고 있었다.
+- **조치**: `PLAN.md` 해당 문장에 `modload: alsa`를 추가해 `scripts/verify-rootfs.sh`와 일치시켰다.
+- **기타 대조 결과**: Phase 0~4의 "실기 확인됨"과 "실기 확인 남음" 구분이 실제 테스트·배포 기록과 모순되지 않는다(`README.md` `시험 단계`의 "오디오 4종 설치" 표기도 실기 `gbgo-modload`가 아직 구버전인 상태와 일치). `docs/build-record.md`와 `docs/kernel-update.md`의 링크·절차·주의사항도 현재 코드와 일치한다.
+
+### 3.3 참고 관찰 (비차단, 정보 수준)
+- `livebuild/files/gbgo-modload` 29행 주석에 `rmtfs(-r)`로 요약돼 있으나 실제 서비스 인자는 `PLAN.md` Phase 4에 기록된 `rmtfs -r -P -s`다(동작 영향 없음).
+- 초기 커밋(`28287e1`)에 포함된 `livebuild/files/` 내 9개 셸 스크립트는 저장소 모드가 `100644`지만 설치 단계에서 `install -m 755`를 사용하므로 동작에 영향이 없다. 이번 신규 `livebuild/files/gbgo-modload`는 최근 스크립트 기준에 맞춰 `100755`로 커밋한다.
+
+## 4. 규칙 준수 평가
+
+| 규칙 항목 | 판정 | 판단 근거 및 한계 |
+| --- | --- | --- |
+| 목표(`PLAN.md`) 범위 준수 | 적합 | 최근 24개 커밋과 A20 변경이 모두 Phase 0~4 안전성·문서·회귀 시험 범위 안에 있으며 무관한 파일 변경이나 과도한 리팩터링이 없다. |
+| 비밀·키·MAC·개인정보 차단 | 적합 | 74개 파일 전수 스캔 검출 0건, `dts/build-out/` 미추적 확인, `git` 설정에 토큰 미저장. |
+| 시험·문서·커밋 스타일 | 적합 | 전 커밋 영어 명령형 제목, 직선 이력(`origin/main` = `280212d`), 엄격 시험 건너뜀 0 및 변이 시험 유지. |
+| 원격·노트북 작업 분리(B 전담) | 저장소 기록상 적합 (판정 한계 있음) | 공개 커밋·`PLAN.md`·`README.md` 기록상 실기 배포·검증은 모두 B(Opus) 턴으로 분리돼 있고 이번 C 검수 턴도 로컬 파일·시험만 수행했다. 다만 다른 워커의 내부 대화·터미널 로그는 이 세션에서 확인할 수 없으므로 저장소 이력과 작업트리 산출물 기준으로만 평가했다. |
+
+## 5. 남은 위험 및 후속 확인 항목
+
+1. **비공개 빌드 단계 미통합**: 비공개 25·28단계에 공개 `gbgo-modload`, `install_audio`, `gbgo-lid.conf`, `gbgo-lte-status`, `gbgo-preload`/`gbgo-preload-wait`/`gbgo-preload.service` 설치를 반영하기 전에는 기존 루트 재빌드 시 `verify-rootfs.sh`가 실패한다.
+2. **실기 미검증 영역**:
+   - **Phase 0**: 실제 USB 원시 기록·ESP 교체/복구·1회 부팅, 실제 저장소 기반 arm64 chroot 전체 빌드, 새 이미지 첫 부팅 SSH 호스트 키 생성·유지.
+   - **Phase 1~2**: 물리 밝기/Fn+F9/음량 키·Waybar 표시·재부팅 직후 preload 대기, CRD 실제 화면 조작·복귀, BQ25710 히스테리시스·워치독 만료, S2MM005/PS8743 양방향 연결·실제 인터럽트.
+   - **Phase 3**: 수동 `systemctl start lightdm` 로그인 화면 입력(evdev/libinput)·Xfce Xorg 가속·한영 전환(Xfce 초기 한글 프로필 자동 적용 미구현), 공개 `gbgo-modload` 실기 배포 및 재부팅 후 `Master` 미부활·음량 유지·귀로 듣기·헤드폰 삽입/제거·Xfce 단축키 중복·브라우저 소리, `systemd-logind` 새 덮개 절전 정책 적용 및 수동/덮개 절전·복귀(도킹 포함).
+   - **Phase 4**: 유효 USIM·APN 설정 뒤 LTE 데이터 연결 및 `gbgo-lte-status` 종료 코드 0(IP·경로·DNS)·Wi-Fi 끈 상태 통신·재연결·절전 복귀·재부팅·`DOG detects stalled initialization` 재발 대조.

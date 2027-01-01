@@ -1,0 +1,84 @@
+#!/bin/sh
+# 모듈을 순서대로 올리며 단계 기록 + 모뎀(Wi-Fi 는 모뎀 DSP 위에서 동작) 기동
+# 순서: msm -> rmtfs_mem -> ipa -> q6v5_pas(모뎀·ADSP remoteproc) -> rmtfs 가 모뎀 시작
+#       -> 오디오(ADSP 준비 직후) -> ath10k_snoc -> wlan 대기
+# 2026-12-01 D: 원인 추적용 대기 시간 제거(리셋 문제 해결됨) — 사운드카드가 부팅 75~90초 뒤에야 생기던 것 단축
+D=$(cat /run/gbgo-logdir 2>/dev/null || echo /run)
+S="$D/stages.txt"
+st() { echo "$(cut -d' ' -f1 /proc/uptime) $*" >> "$S"; sync; }
+step() { # 모듈 [로드 후 대기초]
+  if modprobe "$1"; then st "loaded $1"; else st "FAILED $1"; fi
+  [ "${2:-0}" -gt 0 ] && sleep "$2"
+  return 0
+}
+rp_states() { for r in /sys/class/remoteproc/*; do printf '%s=%s ' "$(cat $r/name)" "$(cat $r/state)"; done; }
+rp_by_name() { for r in /sys/class/remoteproc/*; do [ "$(cat $r/name 2>/dev/null)" = "$1" ] && echo "$r"; done; }
+
+st "modload start ($(tr -d '\0' < /proc/device-tree/model)) kernel $(uname -r)"
+
+step msm 1
+step rmtfs_mem
+st "rmtfs dev: $(ls /dev/qcom_rmtfs_mem* 2>&1 | tr '\n' ' ')"
+# IPA 먼저 적재. 이 순서에서도 모뎀 초기화 정지 사례가 있어 원인은 미확인이다.
+[ "$(tr -d '\0' < /sys/firmware/devicetree/base/soc@0/ipa@1e40000/status 2>/dev/null)" = "okay" ] && step ipa 1
+step qcom_q6v5_pas
+
+# 모뎀 remoteproc 가 생길 때까지 대기
+i=0; while [ -z "$(rp_by_name modem)" ] && [ $i -lt 30 ]; do sleep 1; i=$((i+1)); done
+M=$(rp_by_name modem); st "modem rproc: ${M:-none} / $(rp_states)"
+
+# rmtfs(-r)가 모뎀을 켠다. 재시도 중인 rmtfs 가 이미 켰으면 건드리지 않음
+# (재시작하면 rmtfs 가 모뎀을 껐다 다시 켬)
+# rmtfs 가 돌고 있으면 펌웨어 적재(수 초, state=offline 유지)가 끝날 때까지 최대 30초 기다림
+if [ -n "$M" ] && systemctl is-active -q rmtfs; then
+  i=0; while [ "$(cat $M/state)" != running ] && [ $i -lt 30 ]; do sleep 1; i=$((i+1)); done
+fi
+if [ -n "$M" ] && [ "$(cat $M/state)" = running ] && systemctl is-active -q rmtfs; then
+  st "modem already started by rmtfs — services untouched"
+else
+  systemctl reset-failed rmtfs tqftpserv qrtr-ns 2>/dev/null
+  systemctl restart qrtr-ns; sleep 1
+  systemctl restart tqftpserv rmtfs
+fi
+st "services: qrtr-ns=$(systemctl is-active qrtr-ns) tqftpserv=$(systemctl is-active tqftpserv) rmtfs=$(systemctl is-active rmtfs)"
+
+if [ -n "$M" ]; then
+  i=0; while [ "$(cat $M/state)" != running ] && [ $i -lt 45 ]; do sleep 1; i=$((i+1)); done
+  st "modem after rmtfs (${i}s): $(cat $M/state)"
+  if [ "$(cat $M/state)" != running ]; then
+    st "modem: direct start"; echo start > "$M/state" 2>> "$S"
+    i=0; while [ "$(cat $M/state)" != running ] && [ $i -lt 45 ]; do sleep 1; i=$((i+1)); done
+    st "modem after direct start (${i}s): $(cat $M/state)"
+  fi
+fi
+st "remoteproc: $(rp_states)"
+
+# 오디오: ADSP(q6v5_pas 와 함께 부팅)가 running 이면 바로 — Wi-Fi 를 기다리지 않음
+A=$(rp_by_name adsp)
+i=0; while [ -n "$A" ] && [ "$(cat $A/state)" != running ] && [ $i -lt 30 ]; do sleep 1; i=$((i+1)); done
+step snd_soc_sc7180
+# 사운드카드가 여기서야 생기므로 부팅 시 alsa-restore 는 이미 지나감 -> 직접 복원
+i=0; while [ ! -e /dev/snd/controlC0 ] && [ $i -lt 20 ]; do sleep 1; i=$((i+1)); done
+st "sound card after ${i}s: $(cat /proc/asound/card0/id 2>/dev/null)"
+alsactl restore 0 && st "alsa: state restored" || st "alsa: restore FAILED"
+# 저장 상태에 경로가 꺼진 채 남을 수 있어 복원 실패 때도 경로를 다시 켠다.
+sh /usr/local/sbin/gbgo-audio-routes && st "alsa: routes on" || st "alsa: route setup FAILED"
+
+# ALSA default 전용. 복원된 값(0% 포함)은 건드리지 않는다.
+# 처음 열 때 최대 음량이 될 수 있으므로 무음으로 열고, 도중에 실패해도 0% 설정을 시도한다.
+C='GBGO Softvol'
+if ! amixer -c0 sget "$C" >/dev/null 2>&1; then
+  timeout 5 aplay -q -D default -f S16_LE -r 48000 -c 2 -d 1 /dev/zero || st "alsa: aplay FAILED"
+  if amixer -c0 -q sset "$C" 0%; then
+    st "alsa: $C initialized at 0%"
+  else
+    st "alsa: $C initialization FAILED"
+    echo "Cannot confirm ALSA default volume; check before playback" >&2
+  fi
+fi
+
+step ath10k_snoc
+i=0; while ! ls /sys/class/net | grep -q '^wl' && [ $i -lt 60 ]; do sleep 1; i=$((i+1)); done
+st "wlan after ${i}s: $(ls /sys/class/net | tr '\n' ' ')"
+
+st "modload done"

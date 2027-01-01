@@ -89,7 +89,8 @@ audio_files() {
   done
 }
 chk "오디오 한 벌" "audio_files"
-chk "modload: alsa"            "grep -q 'routes on' $R/usr/local/sbin/gbgo-modload"
+modload=$R/usr/local/sbin/gbgo-modload
+chk "modload: alsa" "[ -f $modload ] && [ -x $modload ] && [ ! -L $modload ] && cmp /opt/gbgo-remote/livebuild/files/gbgo-modload $modload && ! grep -q Master $modload && grep -q 'GBGO Softvol' $modload && grep -q '^sh /usr/local/sbin/gbgo-audio-routes ' $modload"
 chk "LTE 모듈 순서"            "[ -x $R/usr/local/sbin/gbgo-modload ] && modload_order $R/usr/local/sbin/gbgo-modload && ( for m in msm rmtfs_mem ipa qcom_q6v5_pas; do grep -qx \"blacklist \$m\" $R/etc/modprobe.d/gbgo-staged.conf || exit 1; done )"
 chk "LTE 펌웨어"               "[ -s $R/lib/firmware/qcom/sc7180/samsung/galaxy-book-go-lte/qcmpss7180_BTU.mbn ] && [ -s $R/lib/firmware/qcom/sc7180/samsung/galaxy-book-go-lte/ipa_fws.elf ]"
 chk "LTE 서비스 활성"          "enabled $R qrtr-ns tqftpserv rmtfs ModemManager NetworkManager gbgo-modload"

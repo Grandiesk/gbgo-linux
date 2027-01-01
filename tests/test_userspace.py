@@ -34,6 +34,61 @@ class Scripts(unittest.TestCase):
 
 
 class Userspace(Scripts):
+    def test_modload_audio(self):
+        f = self.script('modload')
+        s = f.read_text()
+        for path in ('/run', '/boot/efi', '/dev/snd', '/sys/firmware', '/sys/class/net',
+                     '/proc/device-tree', '/proc/asound', '/dev/qcom_rmtfs_mem'):
+            s = s.replace(path, str(MOCK) + path)
+        f.write_text(s)
+        for name in ('modem', 'adsp'):
+            dev = MOCK / 'rproc' / name
+            dev.mkdir(parents=True)
+            (dev / 'name').write_text(name)
+            (dev / 'state').write_text('running')
+        for path in ('run/gbgo-logdir', 'dev/snd/controlC0', 'sys/class/net/wlan0',
+                     'sys/firmware/devicetree/base/soc@0/ipa@1e40000/status', 'proc/device-tree/model'):
+            p = MOCK / path
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(str(MOCK) if path.startswith('run/') else 'okay')
+        for cmd in ('sleep', 'sync', 'nmcli', 'ip', 'dmesg', 'journalctl'):
+            self.mock(cmd, 'exit 0')
+        self.mock('modprobe', 'echo "$1" >> "$log"')
+        self.mock('systemctl', 'echo "$*" >> "$log"; [ "$FAIL:$1" != rmtfs:is-active ] || exit 3; echo active')
+        self.mock('alsactl', 'echo "$*" >> "$log"; test "$FAIL" != restore')
+        self.mock('gbgo-audio-routes', 'echo routes >> "$log"; test "$FAIL" != routes')
+        self.mock('aplay', 'echo "aplay $*" >> "$log"; test "$FAIL" != aplay')
+        self.mock('amixer', '''echo "$*" >> "$log"
+if [ "$2" = sget ]; then
+  [ "$#" = 3 ] && [ "$3" = "GBGO Softvol" ] && [ -n "$VOL" ] || exit 1
+  echo "Playback [$VOL%]"
+else
+  [ "$#" = 5 ] && [ "$4" = "GBGO Softvol" ] && [ "$FAIL" != sset ]
+fi''')
+        for vol, fail in [('0', ''), ('35', ''), ('', ''), ('', 'restore'), ('', 'routes'),
+                          ('', 'aplay'), ('', 'sset'), ('35', 'rmtfs')]:
+            with self.subTest(vol=vol, fail=fail):
+                self.log.write_text('')
+                stages = MOCK / 'stages.txt'
+                stages.write_text('')
+                self.assertEqual(run(f, env={'VOL': vol, 'FAIL': fail}, timeout=5).returncode, 0)
+                calls = self.log.read_text().splitlines()
+                self.assertIn('is-active -q rmtfs', calls)
+                order = ['msm', 'rmtfs_mem', 'ipa', 'qcom_q6v5_pas',
+                         'snd_soc_sc7180', 'restore 0', 'routes', 'ath10k_snoc']
+                self.assertEqual([c for c in calls if c in order], order)
+                restarts = [c for c in calls if c.startswith('restart')]
+                self.assertEqual(restarts, ['restart qrtr-ns', 'restart tqftpserv rmtfs'] if fail == 'rmtfs' else [])
+                mixer = [c for c in calls if c.startswith(('-c0', 'aplay'))]
+                expected = ['-c0 sget GBGO Softvol']
+                if not vol:
+                    expected += ['aplay -q -D default -f S16_LE -r 48000 -c 2 -d 1 /dev/zero',
+                                 '-c0 -q sset GBGO Softvol 0%']
+                self.assertEqual(mixer, expected)
+                self.assertEqual('FAILED' in stages.read_text(), fail not in ('', 'rmtfs'))
+        self.assertNotIn('Master', s)
+        self.assertNotIn('gbgo-hook.sh', s)
+
     def audio(self, name):
         f = SRC / 'livebuild/files/audio' / ('gbgo-' + name)
         f.write_text(f.read_text().replace('/run/', f'{MOCK}/')
