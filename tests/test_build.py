@@ -11,6 +11,7 @@ XFCE = set('lightdm lightdm-gtk-greeter xfce4 xfce4-terminal xserver-xorg xserve
            'xauth mate-polkit im-config fcitx5-frontend-gtk3 fcitx5-frontend-qt5 fcitx5-frontend-qt6 '
            'pulseaudio mesa-utils chromium fcitx5 fcitx5-hangul fonts-noto-cjk triggerhappy'.split())
 SEAT = 'etc/lightdm/lightdm.conf.d/90-gbgo-xfce.conf'
+XFCE_KEYS = ('usr/local/bin/gbgo-xfce-keys', 'etc/xdg/autostart/gbgo-xfce-keys.desktop')
 PRELOAD_UNIT = 'etc/systemd/system/gbgo-preload.service'
 PRELOAD_LINK = 'etc/systemd/system/multi-user.target.wants/gbgo-preload.service'
 FCITX_PROFILE = 'usr/local/share/gbgo/fcitx5/profile'
@@ -175,6 +176,8 @@ exit {rc}
             packages = next(a for a in args if a.startswith('--include=')).split('=', 1)[1].split(',')
             self.assertEqual(XFCE.intersection(packages), XFCE if mode == '1' else set())
             self.assertEqual((R / SEAT).exists(), mode == '1')
+            for path in XFCE_KEYS:
+                self.assertEqual((R / path).exists(), mode == '1')
             self.assertTrue((R / LID).is_file())
             self.assertEqual((R / LID).read_text(), LID_POLICY)
             self.assertTrue((R / PRELOAD_LINK).is_symlink())
@@ -753,6 +756,14 @@ esac
         (R / LID).write_text(LID_POLICY.replace('suspend', 'ignore'))
         self.assertOk(run(self.install))
         self.assertEqual((R / LID).read_text(), LID_POLICY)
+        for path, mode in zip(XFCE_KEYS, (0o755, 0o644)):
+            f = R / path
+            self.assertTrue(f.is_file())
+            self.assertEqual(f.read_bytes(), (LB / 'files' / f.name).read_bytes())
+            self.assertEqual((f.stat().st_uid, f.stat().st_gid, f.stat().st_mode & 0o777), (0, 0, mode))
+        entry = ini_sections(R / XFCE_KEYS[1])['Desktop Entry']
+        self.assertEqual(entry['OnlyShowIn'], 'XFCE;')
+        self.assertEqual(entry['Exec'], '/' + XFCE_KEYS[0])
         self.assertTrue((R / PRELOAD_LINK).is_symlink())
         self.assertEqual(str((R / PRELOAD_LINK).readlink()), '/' + PRELOAD_UNIT)
         self.assertTrue((R / FCITX_PROFILE).is_file())
@@ -786,7 +797,7 @@ esac
         status.write_text(packages)
         files = ('usr/sbin/lightdm usr/lib/xorg/Xorg usr/bin/startxfce4 usr/bin/xfce4-session '
                  'usr/bin/xfce4-terminal usr/bin/im-config usr/bin/fcitx5 usr/bin/pulseaudio '
-                 'usr/bin/pactl usr/bin/glxinfo usr/share/xsessions/xfce.desktop '
+                 'usr/bin/pactl usr/bin/glxinfo usr/bin/xfconf-query usr/share/xsessions/xfce.desktop '
                  'usr/share/xgreeters/lightdm-gtk-greeter.desktop etc/X11/Xsession.d/70im-config_launch '
                  'etc/pulse/default.pa').split()
         for name in files:
@@ -795,15 +806,16 @@ esac
             path.write_text('test')
             path.chmod(0o755)
         self.assertOk(run(self.verify))
-        for name in (SEAT, 'usr/share/xsessions/xfce.desktop', 'usr/bin/fcitx5', 'etc/pulse/default.pa'):
+        for name in (SEAT, *XFCE_KEYS, 'usr/share/xsessions/xfce.desktop', 'usr/bin/fcitx5', 'etc/pulse/default.pa'):
             with self.subTest(name=name):
                 path = R / name
                 data = path.read_bytes()
+                mode = path.stat().st_mode & 0o777
                 path.write_bytes(b'user-session=labwc' if name == SEAT else b'')
                 path.chmod(0o644)
                 self.assertFails(run(self.verify))
                 path.write_bytes(data)
-                path.chmod(0o755)
+                path.chmod(mode)
         for qt in ('qt5', 'qt6'):
             status.write_text(packages.replace(f'fcitx5-frontend-{qt}', 'other'))
             self.assertFails(run(self.verify))

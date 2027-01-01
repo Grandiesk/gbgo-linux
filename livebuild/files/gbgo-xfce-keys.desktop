@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=Galaxy Book Go key defaults
+Exec=/usr/local/bin/gbgo-xfce-keys
+OnlyShowIn=XFCE;
+Terminal=false

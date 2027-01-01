@@ -1,0 +1,25 @@
+#!/bin/sh
+# Xfce 로그인 때만 실행한다. triggerhappy가 없으면 Xfce의 키 처리를 유지한다.
+set -eu
+systemctl is-active --quiet triggerhappy.service || exit 0
+
+# xfconf-query -n은 기존 값도 바꿀 수 있으므로 조회에 성공한 목록에서 없는 키만 만든다.
+set_default_off() {
+  if printf '%s\n' "$3" | grep -Fxq -- "$2"; then return 0; fi
+  xfconf-query -c "$1" -p "$2" -n -t bool -s false
+}
+
+# 플러그인 번호는 패널 구성마다 다르다. 재생·정지 키 설정은 바꾸지 않는다.
+if [ -x /usr/local/sbin/gbgo-volume ] && panel=$(xfconf-query -c xfce4-panel -l); then
+  printf '%s\n' "$panel" | sed -n '\|^/plugins/plugin-[0-9][0-9]*$|p' |
+  while IFS= read -r plugin; do
+    name=$(xfconf-query -c xfce4-panel -p "$plugin") || continue
+    [ "$name" = pulseaudio ] || continue
+    set_default_off xfce4-panel "$plugin/enable-keyboard-shortcuts" "$panel"
+  done
+fi
+
+if [ -x /usr/local/sbin/gbgo-brightness ] && [ -x /usr/bin/xfce4-power-manager ] &&
+   power=$(xfconf-query -c xfce4-power-manager -l); then
+  set_default_off xfce4-power-manager /xfce4-power-manager/handle-brightness-keys "$power"
+fi

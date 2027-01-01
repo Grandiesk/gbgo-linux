@@ -52,6 +52,7 @@ chr apt-get update -qq
 configure_xfce "$R"
 chr apt-get install -y --no-install-recommends --no-remove $XFCE_PACKAGES
 chr apt-get clean
+install_xfce_keys "$R"
 install_lid_policy "$R"
 install_audio "$R"
 install_preload "$R"

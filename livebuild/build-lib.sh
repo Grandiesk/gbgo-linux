@@ -98,6 +98,16 @@ install_bt_addr() {
 # 새 루트(10)와 기존 루트(28)가 같은 선택 패키지와 로그인 설정을 쓴다.
 XFCE_PACKAGES="lightdm lightdm-gtk-greeter xfce4 xfce4-terminal xserver-xorg xserver-xorg-input-libinput xauth mate-polkit im-config fcitx5-frontend-gtk3 fcitx5-frontend-qt5 fcitx5-frontend-qt6 pulseaudio mesa-utils chromium fcitx5 fcitx5-hangul fonts-noto-cjk triggerhappy"
 XFCE_CONF=etc/lightdm/lightdm.conf.d/90-gbgo-xfce.conf
+XFCE_KEYS=usr/local/bin/gbgo-xfce-keys
+XFCE_AUTOSTART=etc/xdg/autostart/gbgo-xfce-keys.desktop
+install_xfce_keys() {
+  for path in "$XFCE_KEYS" "$XFCE_AUTOSTART"; do
+    [ "$(realpath -m "$1/$path")" = "$1/$path" ] || die "Xfce 키 설정 경로에 링크가 있음: $path"
+  done
+  install -DT -o 0 -g 0 -m 755 /opt/gbgo-remote/livebuild/files/gbgo-xfce-keys "$1/$XFCE_KEYS"
+  install -DT -o 0 -g 0 -m 644 /opt/gbgo-remote/livebuild/files/gbgo-xfce-keys.desktop "$1/$XFCE_AUTOSTART"
+}
+
 configure_xfce() {
   [ "$(realpath -m "$1/$XFCE_CONF")" = "$1/$XFCE_CONF" ] || die "LightDM 설정 경로에 링크가 있음"
   systemctl --root="$1" set-default multi-user.target

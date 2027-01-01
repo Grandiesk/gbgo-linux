@@ -34,6 +34,37 @@ class Scripts(unittest.TestCase):
 
 
 class Userspace(Scripts):
+    def test_xfce_keys(self):
+        f = self.script('xfce-keys')
+        f.write_text(f.read_text().replace('/usr/bin/xfce4-power-manager', str(MOCK / 'xfce4-power-manager')))
+        self.mock('systemctl', 'test "$*" = "is-active --quiet triggerhappy.service" && test -z "$STOPPED"')
+        self.mock('gbgo-volume', 'exit 99')
+        self.mock('gbgo-brightness', 'exit 99')
+        self.mock('xfconf-query', '''case "$*" in
+  "-c xfce4-panel -l")
+    [ -z "$FAIL" ] || exit 1
+    [ -z "$EMPTY" ] || exit 0
+    printf '%s\\n' /plugins/plugin-2 /plugins/plugin-17 /plugins/plugin-42 /plugins/plugin-17/enable-keyboard-shortcuts ;;
+  "-c xfce4-panel -p /plugins/plugin-2") echo clock ;;
+  "-c xfce4-panel -p /plugins/plugin-17"|"-c xfce4-panel -p /plugins/plugin-42") echo pulseaudio ;;
+  "-c xfce4-power-manager -l") echo "/xfce4-power-manager/$EXISTING" ;;
+  *) echo "$*" >> "$log" ;;
+esac''')
+        for flag in ('STOPPED', 'FAIL', 'EMPTY'):
+            self.assertEqual(run(f, env={flag: '1'}).returncode, 0)
+            self.assertFalse(self.log.exists())
+        volume = '-c xfce4-panel -p /plugins/plugin-42/enable-keyboard-shortcuts -n -t bool -s false'
+        self.assertEqual(run(f).returncode, 0)
+        self.assertEqual(self.log.read_text().splitlines(), [volume])
+        self.mock('xfce4-power-manager', 'exit 99')
+        for existing in ('handle-brightness-keys', 'power-button-action'):
+            self.log.write_text('')
+            self.assertEqual(run(f, env={'EXISTING': existing}).returncode, 0)
+            expected = [volume]
+            if existing != 'handle-brightness-keys':
+                expected.append('-c xfce4-power-manager -p /xfce4-power-manager/handle-brightness-keys -n -t bool -s false')
+            self.assertEqual(self.log.read_text().splitlines(), expected)
+
     def test_modload_audio(self):
         f = self.script('modload')
         s = f.read_text()
@@ -476,6 +507,9 @@ class LteStatus(Scripts):
     def setUp(self):
         super().setUp()
         self.f = self.script('lte-status')
+        self.f.write_text(self.f.read_text()
+                          .replace('/run/gbgo-logdir', str(MOCK / 'gbgo-logdir'))
+                          .replace('/run/stages.txt', str(MOCK / 'stages.txt')))
         self.rp = MOCK / 'rproc/remoteproc0'
         self.rp.mkdir(parents=True)
         (self.rp / 'name').write_text('modem\n')
@@ -501,6 +535,11 @@ class LteStatus(Scripts):
         self.addr6 = f'5: rmnet_ipa0    inet6 {SECRETS[11]}/64 scope global'
         self.route4 = ['default via 192.0.2.1 dev rmnet_ipa0 proto static metric 700']
         self.route6 = []
+        self.klog = ['[    0.000000] Booting Linux on physical CPU 0x0',
+                     '[   32.100000] remoteproc remoteproc0: remote processor modem is now up']
+        self.dmesg = None
+        self.stages = ['30.50 loaded ipa', '31.70 loaded qcom_q6v5_pas', '32.10 modem after rmtfs (1s): running']
+        self.rmtfs_restarts = '0'
         self.rcs = {}
 
     def status(self, *args, env=None):
@@ -512,7 +551,10 @@ class LteStatus(Scripts):
             'nmcli': {'-t -f DEVICE,TYPE,STATE device status': '\n'.join(self.devices),
                       '-t -f GENERAL.IP-IFACE,IP4.DNS,IP6.DNS device show qrtr0': '\n'.join([f'GENERAL.IP-IFACE:{self.iface}', *self.dns])},
             'ip': {f'-o -4 addr show dev {self.iface} scope global': self.addr4, f'-o -6 addr show dev {self.iface} scope global': self.addr6,
-                   '-4 route show default': '\n'.join(self.route4), '-6 route show default': '\n'.join(self.route6)}}
+                   '-4 route show default': '\n'.join(self.route4), '-6 route show default': '\n'.join(self.route6)},
+            'journalctl': {'-k -b 0 -o short-monotonic --no-pager': '\n'.join(self.klog) if self.klog is not None else ''},
+            'dmesg': {'': '\n'.join(self.dmesg) if self.dmesg is not None else ''},
+            'systemctl': {'show -p NRestarts --value rmtfs.service': self.rmtfs_restarts}}
         for cmd, table in cases.items():
             body = noise + 'case "$*" in\n'
             for argv, text in table.items():
@@ -520,6 +562,11 @@ class LteStatus(Scripts):
                 body += f"'{argv}') cat <<'X'\n{text}\nX\nexit {rc} ;;\n"
             # 정해 둔 읽기 명령이 아니면 기록하고 실패한다.
             self.mock(cmd, body + '*) echo "금지: $0 $*" >> "$log"; exit 99 ;;\nesac')
+        stages_path = MOCK / 'stages.txt'
+        if self.stages is None:
+            stages_path.unlink(missing_ok=True)
+        else:
+            stages_path.write_text('\n'.join(self.stages) + '\n')
         self.log.unlink(missing_ok=True)
         p = run(self.f, *args, env=env)
         self.assertNotIn('금지', self.log.read_text() if self.log.exists() else '', p.out)
@@ -646,6 +693,99 @@ class LteStatus(Scripts):
         self.assertEqual(self.status('reset').returncode, 64)
         self.assertEqual(self.status('--help', 'x').returncode, 64)
         self.assertFalse(self.log.exists())
+
+    def test_history_stall_zero_one_many_and_recovery(self):
+        # 0회: 정상 기동 시각 표시
+        self.check(0, '이번 부팅 모뎀 정지 오류: 0회 (최초 기동 32.1초)',
+                   '이번 부팅 초기화 단계: IPA 30.5초, 모뎀 모듈 31.7초, 모뎀 기동 32.1초',
+                   'rmtfs 재시작: 0회')
+        # 1회 발생 + 0.5초 뒤 자동 복구
+        self.klog = [
+            '[   32.100000] remoteproc remoteproc0: remote processor modem is now up',
+            '[   80.312000] qcom_q6v5_pas 4080000.remoteproc: fatal error received: DOG detects stalled initialization',
+            '[   80.315000] remoteproc remoteproc0: crash detected in modem: type fatal error',
+            '[   80.824000] remoteproc remoteproc0: remote processor modem is now up',
+        ]
+        self.rmtfs_restarts = '2'
+        self.check(0, '이번 부팅 모뎀 정지 오류: 1회 (마지막 80.3초, 복구 80.8초, 소요 0.5초)',
+                   'rmtfs 재시작: 2회')
+        # 여러 회 발생 + 마지막 정지 복구 완료
+        self.klog += [
+            '[  210.400000] qcom_q6v5_pas 4080000.remoteproc: fatal error received: DOG detects stalled initialization',
+            '[  211.000000] remoteproc remoteproc0: remote processor modem is now up',
+        ]
+        self.check(0, '이번 부팅 모뎀 정지 오류: 2회 (마지막 210.4초, 복구 211.0초, 소요 0.6초)')
+        # 마지막 정지 뒤 복구 로그가 아직 없는 경우
+        self.klog.append('[  300.200000] qcom_q6v5_pas 4080000.remoteproc: fatal error received: DOG detects stalled initialization')
+        self.check(0, '이번 부팅 모뎀 정지 오류: 3회 (마지막 300.2초, 복구 미확인)')
+        # DOG 외 기타 모뎀 크래시
+        self.klog = [
+            '[   32.100000] remoteproc remoteproc0: remote processor modem is now up',
+            '[   90.000000] remoteproc remoteproc0: crash detected in modem: type watchdog',
+        ]
+        self.check(0, '이번 부팅 모뎀 정지 오류: 0회 (기타 모뎀 크래시 1회, 최초 기동 32.1초)')
+
+    def test_history_journal_empty_falls_back_to_dmesg(self):
+        # 권한 없는 일반 사용자가 journalctl -k 에서 빈 출력(종료 0)을 받아도 0회로 오판하지 않고 dmesg 폴백
+        self.klog = ['-- No entries --']
+        self.dmesg = [
+            '[   80.300000] qcom_q6v5_pas 4080000.remoteproc: fatal error received: DOG detects stalled initialization',
+            '[   80.800000] remoteproc remoteproc0: remote processor modem is now up',
+        ]
+        self.check(0, '이번 부팅 모뎀 정지 오류: 1회 (마지막 80.3초, 복구 80.8초, 소요 0.5초)')
+        # dmesg 도 권한 거부되면 확정할 수 없음 (종료 코드는 유지)
+        self.rcs = {'dmesg': 1}
+        self.check(0, '이번 부팅 모뎀 정지 오류: 확정할 수 없음 (커널 로그 조회 불가)')
+
+    def test_history_unavailable_keeps_exit_code(self):
+        self.rcs = {'journalctl': 1, 'dmesg': 1, 'systemctl': 1}
+        self.stages = None
+        # 연결됨이면 종료 코드 0 유지, 현재 상태 요약 계속 출력
+        p = self.check(0, '모뎀: connected', '데이터 연결: connected',
+                       '이번 부팅 모뎀 정지 오류: 확정할 수 없음 (커널 로그 조회 불가)',
+                       '이번 부팅 초기화 단계: 확정할 수 없음 (stages.txt 없음)',
+                       'rmtfs 재시작: 확정할 수 없음')
+        self.assertNotIn('확인 불가', p.out)
+        # 미연결이면 종료 코드 1 유지
+        self.devices[1] = 'qrtr0:gsm:disconnected'
+        self.check(1, '이번 부팅 모뎀 정지 오류: 확정할 수 없음 (커널 로그 조회 불가)',
+                   '결과: LTE 데이터 연결 안 됨')
+
+    def test_history_hides_secrets_and_long_numbers(self):
+        # 커널 로그·stages.txt·systemctl 에 식별자와 긴 숫자가 섞여도 절대 출력되지 않는다.
+        leak = ' '.join(SECRETS)
+        self.klog = [
+            f'[   80.312000] qcom_q6v5_pas 4080000.remoteproc: DOG detects stalled initialization {leak}',
+            f'[   80.824000] remoteproc remoteproc0: remote processor modem is now up {leak}',
+        ]
+        self.stages = [
+            f'30.50 loaded ipa',
+            f'31.00 secret {leak}',
+            f'31.70 loaded qcom_q6v5_pas',
+            f'35.20 modem already started by rmtfs — services untouched {leak}',
+        ]
+        self.rmtfs_restarts = SECRETS[0]
+        self.check(0, '이번 부팅 모뎀 정지 오류: 1회 (마지막 80.3초, 복구 80.8초, 소요 0.5초)',
+                   '이번 부팅 초기화 단계: IPA 30.5초, 모뎀 모듈 31.7초, 모뎀 기동 35.2초',
+                   'rmtfs 재시작: 9999회 초과')
+
+    def test_history_long_uptime_and_logdir(self):
+        # 10000초 이상 업타임과 경계값 9999.96초도 5자리 숫자를 내지 않는다.
+        self.klog = [
+            '[ 9999.960000] qcom_q6v5_pas 4080000.remoteproc: fatal error received: DOG detects stalled initialization',
+            '[10000.500000] remoteproc remoteproc0: remote processor modem is now up',
+        ]
+        # /run/gbgo-logdir 경유 stages.txt 읽기 + 심볼릭 링크 차단
+        logdir = MOCK / 'custom-logdir'
+        logdir.mkdir()
+        (logdir / 'stages.txt').write_text('29.90 loaded ipa\n31.20 loaded qcom_q6v5_pas\n')
+        (MOCK / 'gbgo-logdir').write_text(str(logdir) + '\n')
+        self.stages = None
+        self.check(0, '이번 부팅 모뎀 정지 오류: 1회 (마지막 2시간 46분 40초, 복구 2시간 46분 41초, 소요 0.5초)',
+                   '이번 부팅 초기화 단계: IPA 29.9초, 모뎀 모듈 31.2초, 모뎀 기동 없음')
+        # 경로 이탈(..) 이 든 logdir 는 무시한다.
+        (MOCK / 'gbgo-logdir').write_text(str(logdir) + '/../custom-logdir\n')
+        self.check(0, '이번 부팅 초기화 단계: 확정할 수 없음 (stages.txt 없음)')
 
 
 class BtAddr(Scripts):
