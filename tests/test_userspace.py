@@ -495,6 +495,144 @@ printf '%s|%s|%s|%s|%s\\n' "${{XMODIFIERS:-}}" "${{GTK_IM_MODULE:-}}" "${{QT_IM_
         self.assertEqual(run(desk, env={'HOME': str(home_wl)}, timeout=5).returncode, 0)
         self.assertEqual(wl_prof.read_text(), '# wayland custom\n')
 
+    def test_xfce_panel_init(self):
+        import xml.etree.ElementTree as ET
+        self.mock('id', 'echo "${TEST_UID:-1000}"')
+        xml_src = SRC / 'livebuild/files/xfce4/xfce4-panel.xml'
+        hook_src = SRC / 'livebuild/files/xfce4/66gbgo-xfce-panel'
+        expected = xml_src.read_text()
+        panel_bin = MOCK / 'xfce4-panel-bin'
+        write_exe(panel_bin, 'echo "panel $*" >> "$log"\n')
+        pa_desktop = MOCK / 'pulseaudio.desktop'
+        pa_desktop.write_text('[Xfce Panel]\nType=X-XFCE-PanelPlugin\n')
+        alt_dir = MOCK / 'alternatives'
+        alt_dir.mkdir()
+        alt_sm = alt_dir / 'x-session-manager'
+        alt_sm.symlink_to('/usr/bin/xfce4-session')
+        hook = MOCK / '66gbgo-xfce-panel'
+        hook.write_text(hook_src.read_text()
+                        .replace('/usr/bin/xfce4-panel', str(panel_bin))
+                        .replace('/usr/share/xfce4/panel/plugins/pulseaudio.desktop', str(pa_desktop))
+                        .replace('/etc/alternatives/x-session-manager', str(alt_sm))
+                        .replace('/usr/local/share/gbgo/xfce4/xfce4-panel.xml', str(xml_src)))
+        runner = MOCK / 'source-xfce-panel'
+        write_exe(runner, f'''#!/bin/sh
+set -e
+base=keep
+. "{hook}"
+printf '%s\\n' "$base"
+''')
+        # 1) 비어 있는 새 사용자 홈 + Xfce 세션: PulseAudio가 든 기본 패널 생성(0600, nlink=1)
+        home = MOCK / 'home xfce [fresh]'
+        home.mkdir()
+        p = run(runner, env={'HOME': str(home), 'XDG_CONFIG_HOME': '', 'STARTUP': 'startxfce4'})
+        self.assertEqual((p.returncode, p.out.strip()), (0, 'keep'))
+        self.assertFalse(self.log.exists())
+        dst = home / '.config/xfce4/xfconf/xfce-perchannel-xml/xfce4-panel.xml'
+        self.assertTrue(dst.is_file())
+        self.assertEqual(dst.read_text(), expected)
+        self.assertEqual((dst.stat().st_mode & 0o777, dst.stat().st_nlink), (0o600, 1))
+        # 2) 생성된 XML과 gbgo-xfce-keys 연동: 미설정 plugin-19/enable-keyboard-shortcuts를 false로 설정
+        root = ET.fromstring(dst.read_text())
+        props = {}
+        for elem in root.findall('./property[@name="plugins"]/property'):
+            props[f'/plugins/{elem.attrib["name"]}'] = elem.attrib.get('value', '')
+        self.assertEqual(props.get('/plugins/plugin-19'), 'pulseaudio')
+        self.assertNotIn('/plugins/plugin-19/enable-keyboard-shortcuts', props)
+        vol = MOCK / 'gbgo-volume'
+        write_exe(vol, 'exit 0\n')
+        keys = self.script('xfce-keys')
+        keys.write_text(keys.read_text().replace('/usr/local/sbin/gbgo-volume', str(vol)))
+        self.mock('systemctl', 'exit 0')
+        lines = '\n'.join(sorted(props))
+        cases = '\n'.join(f'  "{k}") echo "{v}" ;;' for k, v in sorted(props.items()))
+        self.mock('xfconf-query', f'''if [ "$3" = -l ]; then printf '%s\\n' '{lines}'; exit 0; fi
+if [ "$#" = 4 ] && [ "$3" = -p ]; then
+  case "$4" in
+{cases}
+    *) exit 1 ;;
+  esac
+  exit 0
+fi
+echo "xfconf-query $*" >> "$log"''')
+        self.assertEqual(run(keys).returncode, 0)
+        self.assertEqual(self.log.read_text().splitlines(),
+                         ['xfconf-query -c xfce4-panel -p /plugins/plugin-19/enable-keyboard-shortcuts -n -t bool -s false'])
+        self.log.unlink()
+        # 3) 기존 xfce4-panel.xml 보존
+        dst.write_text('<!-- user panel -->\n')
+        self.assertEqual(run(runner, env={'HOME': str(home), 'XDG_CONFIG_HOME': '', 'STARTUP': 'startxfce4'}).returncode, 0)
+        self.assertEqual(dst.read_text(), '<!-- user panel -->\n')
+        # 4) xfce4-panel.xml 없이 ~/.config/xfce4 만 이미 있어도 절대 건드리지 않는다.
+        home_exist = MOCK / 'home-xfce-existing'
+        (home_exist / '.config/xfce4/terminal').mkdir(parents=True)
+        (home_exist / '.config/xfce4/terminal/terminalrc').write_text('[Configuration]\n')
+        self.assertEqual(run(runner, env={'HOME': str(home_exist), 'XDG_CONFIG_HOME': '', 'STARTUP': 'startxfce4'}).returncode, 0)
+        self.assertFalse((home_exist / '.config/xfce4/xfconf').exists())
+        # 5) Xfce 외 세션이나 빈 STARTUP에서는 만들지 않고, xfce4-session / x-session-manager 대안에서는 만든다.
+        for label, startup, want in (('other', 'openbox-session', False), ('empty', '', False),
+                                     ('fullpath', '/usr/bin/xfce4-session', True),
+                                     ('alt', 'x-session-manager', True)):
+            with self.subTest(startup=label):
+                h = MOCK / f'home-s-{label}'
+                h.mkdir()
+                self.assertEqual(run(runner, env={'HOME': str(h), 'XDG_CONFIG_HOME': '', 'STARTUP': startup}).returncode, 0)
+                self.assertEqual((h / '.config/xfce4/xfconf/xfce-perchannel-xml/xfce4-panel.xml').exists(), want)
+        # 6) 절대 XDG_CONFIG_HOME 존중, 상대 XDG_CONFIG_HOME 무시, 심볼릭 링크·root·상대 HOME 거부
+        home_xdg = MOCK / 'home-xfce-xdg'
+        xdg = MOCK / 'xdg-xfce-cfg'
+        home_xdg.mkdir(); xdg.mkdir()
+        self.assertEqual(run(runner, env={'HOME': str(home_xdg), 'XDG_CONFIG_HOME': str(xdg), 'STARTUP': 'startxfce4'}).returncode, 0)
+        self.assertEqual((xdg / 'xfce4/xfconf/xfce-perchannel-xml/xfce4-panel.xml').read_text(), expected)
+        self.assertFalse((home_xdg / '.config').exists())
+        outside = MOCK / 'outside-xfce-panel'
+        home_sym = MOCK / 'home-xfce-sym'
+        (home_sym / '.config').mkdir(parents=True)
+        (home_sym / '.config/xfce4').symlink_to(outside)
+        self.assertEqual(run(runner, env={'HOME': str(home_sym), 'XDG_CONFIG_HOME': '', 'STARTUP': 'startxfce4'}).returncode, 0)
+        self.assertFalse(outside.exists())
+        linked = MOCK / 'linked-xfce-cfg'
+        linked.symlink_to(home_xdg, target_is_directory=True)
+        self.assertEqual(run(runner, env={'HOME': str(home), 'XDG_CONFIG_HOME': str(linked) + '/', 'STARTUP': 'startxfce4'}).returncode, 0)
+        self.assertFalse((home_xdg / 'xfce4').exists())
+        for name, uid in [('xfce-admin', '0'), ('xfce-rel', '1000')]:
+            h = MOCK / name
+            h.mkdir()
+            val = str(h) if uid == '0' else str(h.relative_to('/tmp'))
+            self.assertEqual(run(runner, env={'HOME': val, 'TEST_UID': uid, 'STARTUP': 'startxfce4'}).returncode, 0)
+            self.assertFalse((h / '.config').exists())
+        # 7) 동시 로그인 경합 시 먼저 쓴 파일을 보존, 쓰기 실패 시 미게시 및 set -e 로그인 유지
+        h_race = MOCK / 'home-xfce-race'
+        h_race.mkdir()
+        env_race = {'HOME': str(h_race), 'XDG_CONFIG_HOME': 'relative', 'STARTUP': 'startxfce4'}
+        self.mock('ln', 'echo winner > "$4"; exec /usr/bin/ln "$@"')
+        self.assertEqual(run(runner, env=env_race).returncode, 0)
+        race_dst = h_race / '.config/xfce4/xfconf/xfce-perchannel-xml/xfce4-panel.xml'
+        self.assertEqual(race_dst.read_text(), 'winner\n')
+        (MOCK / 'ln').unlink()
+        h_fail = MOCK / 'home-xfce-fail'
+        h_fail.mkdir()
+        self.mock('cat', 'echo partial; exit 1')
+        self.assertEqual(run(runner, env={'HOME': str(h_fail), 'XDG_CONFIG_HOME': '', 'STARTUP': 'startxfce4'}).returncode, 0)
+        self.assertEqual(list((h_fail / '.config/xfce4/xfconf/xfce-perchannel-xml').iterdir()), [])
+        (MOCK / 'cat').unlink()
+        h_bad = MOCK / 'home-xfce-bad'
+        h_bad.mkdir()
+        (h_bad / '.config').write_text('not a dir')
+        self.assertEqual(run(runner, env={'HOME': str(h_bad), 'XDG_CONFIG_HOME': '', 'STARTUP': 'startxfce4'}).returncode, 0)
+        # 8) xfce4-pulseaudio-plugin 또는 xfce4-panel 이 없으면 배치하지 않는다.
+        pa_desktop.unlink()
+        h_nopa = MOCK / 'home-xfce-nopa'
+        h_nopa.mkdir()
+        self.assertEqual(run(runner, env={'HOME': str(h_nopa), 'XDG_CONFIG_HOME': '', 'STARTUP': 'startxfce4'}).returncode, 0)
+        self.assertFalse((h_nopa / '.config').exists())
+        pa_desktop.write_text('[Xfce Panel]\n')
+        panel_bin.unlink()
+        h_nopanel = MOCK / 'home-xfce-nopanel'
+        h_nopanel.mkdir()
+        self.assertEqual(run(runner, env={'HOME': str(h_nopanel), 'XDG_CONFIG_HOME': '', 'STARTUP': 'startxfce4'}).returncode, 0)
+        self.assertFalse((h_nopanel / '.config').exists())
+
 
 # 지어낸 값이다. 어떤 경우에도 상태 도구의 출력에 나오면 안 된다.
 SECRETS = ('990000000000001', '8900000000000000001', '001010000000001', '+10000000000', 'secret-apn', 'secret-user',

@@ -39,6 +39,7 @@ tail -25 "$LOG"
 if [ -n "$extra" ]; then
   configure_xfce "$NEW"
   install_xfce_keys "$NEW"
+  install_xfce_panel "$NEW"
 fi
 install_lid_policy "$NEW"
 install_audio "$NEW"

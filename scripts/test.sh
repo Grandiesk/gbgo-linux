@@ -10,15 +10,15 @@ err=0
 fail() { echo "FAIL: $*" >&2; err=1; }
 
 # 1) 셸 스크립트 문법 (빌드 단계, 설치 파일, 보조 스크립트)
-for f in livebuild/*.sh livebuild/*.sh.example scripts/*.sh dts/*.sh kernel/*.sh livebuild/files/gbgo-* livebuild/files/audio/*.sh livebuild/files/audio/gbgo-volume livebuild/files/fcitx5/65gbgo-fcitx5-profile; do
+for f in livebuild/*.sh livebuild/*.sh.example scripts/*.sh dts/*.sh kernel/*.sh livebuild/files/gbgo-* livebuild/files/audio/*.sh livebuild/files/audio/gbgo-volume livebuild/files/fcitx5/65gbgo-fcitx5-profile livebuild/files/xfce4/66gbgo-xfce-panel; do
   [ -f "$f" ] || continue
   case "$f" in *.service|*.timer|*.conf|*.xml) continue ;; esac
-  case "$f" in */build-lib.sh|*/65gbgo-fcitx5-profile) ;; *) head -1 "$f" | grep -q '^#!.*sh' || continue ;; esac
+  case "$f" in */build-lib.sh|*/65gbgo-fcitx5-profile|*/66gbgo-xfce-panel) ;; *) head -1 "$f" | grep -q '^#!.*sh' || continue ;; esac
   sh -n "$f" 2>/dev/null || fail "sh -n $f"
 done
 
 # 2) 리눅스로 가는 파일은 LF 여야 함 (CRLF 로 실기에서 깨진 적 있음)
-for f in livebuild/*.sh livebuild/*.sh.example scripts/*.sh tests/*.py tests/*.c tests/*.h kernel/*.sh kernel/*.config livebuild/files/*.cfg livebuild/files/*.conf livebuild/files/gbgo-* livebuild/files/desktop/* livebuild/files/audio/* livebuild/files/fcitx5/* livebuild/files/modprobe/* drivers/bq25710/* drivers/ps8743/* drivers/s2mm005/* dts/*.dts; do
+for f in livebuild/*.sh livebuild/*.sh.example scripts/*.sh tests/*.py tests/*.c tests/*.h kernel/*.sh kernel/*.config livebuild/files/*.cfg livebuild/files/*.conf livebuild/files/gbgo-* livebuild/files/desktop/* livebuild/files/audio/* livebuild/files/fcitx5/* livebuild/files/xfce4/* livebuild/files/modprobe/* drivers/bq25710/* drivers/ps8743/* drivers/s2mm005/* dts/*.dts; do
   [ -f "$f" ] || continue
   grep -q "$(printf '\r')" "$f" && fail "CRLF in $f"
 done
@@ -73,6 +73,22 @@ desk = Path("livebuild/files/gbgo-desktop").read_text(encoding="utf-8")
 assert "labwc -c \"$CRD_LABWC_RC\"" in crd, "gbgo-crd must pass -c $CRD_LABWC_RC to labwc"
 assert "/usr/local/share/gbgo/labwc-crd.xml" in crd and "labwc-crd.xml" not in desk, "CRD config must stay isolated from gbgo-desktop"
 ' || fail "gbgo-crd labwc config check"
+
+# 4-c) Xfce 기본 패널 XML 정적 검사 (PulseAudio 음량 플러그인 포함, 키 단축키 속성은 gbgo-xfce-keys에 위임)
+"$PY" -c '
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+root = ET.fromstring(Path("livebuild/files/xfce4/xfce4-panel.xml").read_text(encoding="utf-8"))
+assert root.tag == "channel" and root.attrib == {"name": "xfce4-panel", "version": "1.0"}
+cfg = root.find("./property[@name=\"configver\"]")
+assert cfg is not None and cfg.attrib == {"name": "configver", "type": "int", "value": "2"}
+ids = [e.attrib["value"] for e in root.findall("./property[@name=\"panels\"]/property[@name=\"panel-1\"]/property[@name=\"plugin-ids\"]/value")]
+assert "19" in ids, ids
+pa = root.find("./property[@name=\"plugins\"]/property[@name=\"plugin-19\"]")
+assert pa is not None and pa.attrib == {"name": "plugin-19", "type": "string", "value": "pulseaudio"}
+assert pa.find("./property[@name=\"enable-keyboard-shortcuts\"]") is None
+' || fail "xfce4-panel.xml check"
 
 # 5) 회귀 시험. 서로 독립이라 동시에 돌리고 결과만 모은다.
 skipped=0

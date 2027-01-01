@@ -1,0 +1,42 @@
+# Xsession.d 에서 source 된다(55xfce4-session 이후, 99x11-common_start 이전).
+# 새 사용자의 첫 Xfce 로그인에서만 PulseAudio 음량 표시 플러그인이 든 기본 패널을 배치하고,
+# 기존 ~/.config/xfce4 또는 xfce4-panel.xml 이 있으면 절대 덮어쓰지 않으며 실패해도 로그인을 막지 않는다.
+(
+  [ -x /usr/bin/xfce4-panel ] || exit 0
+  [ -s /usr/share/xfce4/panel/plugins/pulseaudio.desktop ] || exit 0
+  set -f
+  set -- ${STARTUP:-}
+  base=${1:-}
+  base=${base##*/}
+  if [ "$base" = x-session-manager ] && [ -L /etc/alternatives/x-session-manager ]; then
+    alt=$(readlink /etc/alternatives/x-session-manager 2>/dev/null || true)
+    base=${alt##*/}
+  fi
+  case "$base" in
+    xfce4-session|startxfce4) ;;
+    *) exit 0 ;;
+  esac
+  [ "$(id -u)" -gt 0 ] || exit 0
+  case "${HOME:-}" in /*) ;; *) exit 0 ;; esac
+  [ -d "$HOME" ] && [ ! -L "$HOME" ] || exit 0
+  src=/usr/local/share/gbgo/xfce4/xfce4-panel.xml
+  [ -f "$src" ] && [ ! -L "$src" ] || exit 0
+  case "${XDG_CONFIG_HOME:-}" in
+    /*) cfg=$XDG_CONFIG_HOME ;;
+    *) cfg=$HOME/.config ;;
+  esac
+  # 끝에 /가 붙은 디렉터리 링크도 따라가지 않는다.
+  xd=$(realpath -ms -- "$cfg/xfce4") || exit 0
+  [ "$(realpath -m -- "$cfg/xfce4")" = "$xd" ] || exit 0
+  [ ! -e "$xd" ] && [ ! -L "$xd" ] || exit 0
+  dir=$xd/xfconf/xfce-perchannel-xml
+  dst=$dir/xfce4-panel.xml
+  # 완성된 파일만 게시한다. 동시 로그인으로 생긴 파일도 덮어쓰지 않는다.
+  umask 077
+  mkdir -p -- "$dir" || exit 1
+  tmp=
+  trap 'rm -f -- "$tmp"' EXIT
+  [ ! -e "$dst" ] && [ ! -L "$dst" ] || exit 0
+  tmp=$(mktemp "$dir/.xfce4-panel.xml.XXXXXXXX") || exit 1
+  cat "$src" > "$tmp" && ln -T -- "$tmp" "$dst" 2>/dev/null || [ -e "$dst" ] || exit 1
+) || true

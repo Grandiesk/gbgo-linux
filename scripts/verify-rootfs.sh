@@ -25,6 +25,7 @@ xfce_files() {
   done
   [ -s "$R/usr/share/xsessions/xfce.desktop" ] &&
     [ -s "$R/usr/share/xgreeters/lightdm-gtk-greeter.desktop" ] &&
+    [ -s "$R/usr/share/xfce4/panel/plugins/pulseaudio.desktop" ] &&
     [ -s "$R/etc/X11/Xsession.d/70im-config_launch" ] &&
     [ -s "$R/etc/pulse/default.pa" ]
 }
@@ -37,13 +38,20 @@ check_xfce_keys() {
       cmp "/opt/gbgo-remote/livebuild/files/${path##*/}" "$R/$path" || return 1
   done
 }
+check_xfce_panel_file() {
+  [ -f "$3" ] && [ ! -L "$3" ] && [ "$(stat -c '%u:%g:%a' "$3")" = "0:0:$1" ] &&
+    cmp -- "$2" "$3"
+}
 # 30단계와 40단계 사이에 환경변수가 사라져도 부분 설치를 검사한다.
 if [ "${GBGO_XFCE:-0}" = 1 ] || [ -e "$R/$XFCE_KEYS" ] || [ -e "$R/$XFCE_AUTOSTART" ] ||
+   [ -e "$R/usr/local/share/gbgo/xfce4/xfce4-panel.xml" ] ||
+   [ -e "$R/etc/X11/Xsession.d/66gbgo-xfce-panel" ] ||
    [ -e "$R/$XFCE_CONF" ] || [ -e "$R/usr/sbin/lightdm" ] ||
    [ -e "$R/usr/share/xsessions/xfce.desktop" ] || grep -Eq '^Package: (lightdm|xfce4-session)$' "$R/var/lib/dpkg/status"; then
   chk "Xfce CUI 기본" '[ -L "$R/etc/systemd/system/default.target" ] && [ "$(systemctl --root="$R" get-default)" = multi-user.target ]'
   chk "Xfce 로그인 설정" 'cmp /opt/gbgo-remote/livebuild/files/90-gbgo-xfce.conf "$R/$XFCE_CONF"'
   chk "Xfce 키 기본값" 'check_xfce_keys'
+  chk "Xfce 기본 패널(PulseAudio)" 'xfce_panel_files check_xfce_panel_file "$R"'
   chk "Xfce 패키지" "xfce_packages"
   chk "Xfce 세션·입력기·PulseAudio" "xfce_files"
 fi

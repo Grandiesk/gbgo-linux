@@ -7,11 +7,14 @@ from gbgolib import boot_pairs, fake_initrd, fake_kernel, sha, write_exe
 
 LB = SRC / 'livebuild'
 OUT = SRC / 'out'
-XFCE = set('lightdm lightdm-gtk-greeter xfce4 xfce4-terminal xserver-xorg xserver-xorg-input-libinput '
+XFCE = set('lightdm lightdm-gtk-greeter xfce4 xfce4-pulseaudio-plugin xfce4-terminal xserver-xorg xserver-xorg-input-libinput '
            'xauth mate-polkit im-config fcitx5-frontend-gtk3 fcitx5-frontend-qt5 fcitx5-frontend-qt6 '
            'pulseaudio mesa-utils chromium fcitx5 fcitx5-hangul fonts-noto-cjk triggerhappy'.split())
 SEAT = 'etc/lightdm/lightdm.conf.d/90-gbgo-xfce.conf'
 XFCE_KEYS = ('usr/local/bin/gbgo-xfce-keys', 'etc/xdg/autostart/gbgo-xfce-keys.desktop')
+XFCE_PANEL_XML = 'usr/local/share/gbgo/xfce4/xfce4-panel.xml'
+XFCE_PANEL_HOOK = 'etc/X11/Xsession.d/66gbgo-xfce-panel'
+XFCE_PANEL = (XFCE_PANEL_XML, XFCE_PANEL_HOOK)
 PRELOAD_UNIT = 'etc/systemd/system/gbgo-preload.service'
 PRELOAD_LINK = 'etc/systemd/system/multi-user.target.wants/gbgo-preload.service'
 FCITX_PROFILE = 'usr/local/share/gbgo/fcitx5/profile'
@@ -180,7 +183,7 @@ exit {rc}
             packages = next(a for a in args if a.startswith('--include=')).split('=', 1)[1].split(',')
             self.assertEqual(XFCE.intersection(packages), XFCE if mode == '1' else set())
             self.assertEqual((R / SEAT).exists(), mode == '1')
-            for path in XFCE_KEYS:
+            for path in (*XFCE_KEYS, *XFCE_PANEL):
                 self.assertEqual((R / path).exists(), mode == '1')
             self.assertTrue((R / LID).is_file())
             self.assertEqual((R / LID).read_text(), LID_POLICY)
@@ -770,6 +773,11 @@ esac
             self.assertTrue(f.is_file())
             self.assertEqual(f.read_bytes(), (LB / 'files' / f.name).read_bytes())
             self.assertEqual((f.stat().st_uid, f.stat().st_gid, f.stat().st_mode & 0o777), (0, 0, mode))
+        for path in XFCE_PANEL:
+            f = R / path
+            self.assertTrue(f.is_file() and not f.is_symlink())
+            self.assertEqual(f.read_bytes(), (LB / 'files/xfce4' / f.name).read_bytes())
+            self.assertEqual((f.stat().st_uid, f.stat().st_gid, f.stat().st_mode & 0o777), (0, 0, 0o644))
         entry = ini_sections(R / XFCE_KEYS[1])['Desktop Entry']
         self.assertEqual(entry['OnlyShowIn'], 'XFCE;')
         self.assertEqual(entry['Exec'], '/' + XFCE_KEYS[0])
@@ -812,7 +820,9 @@ esac
         files = ('usr/sbin/lightdm usr/lib/xorg/Xorg usr/bin/startxfce4 usr/bin/xfce4-session '
                  'usr/bin/xfce4-terminal usr/bin/im-config usr/bin/fcitx5 usr/bin/pulseaudio '
                  'usr/bin/pactl usr/bin/glxinfo usr/bin/xfconf-query usr/share/xsessions/xfce.desktop '
-                 'usr/share/xgreeters/lightdm-gtk-greeter.desktop etc/X11/Xsession.d/70im-config_launch '
+                 'usr/share/xgreeters/lightdm-gtk-greeter.desktop '
+                 'usr/share/xfce4/panel/plugins/pulseaudio.desktop '
+                 'etc/X11/Xsession.d/70im-config_launch '
                  'etc/pulse/default.pa').split()
         for name in files:
             path = R / name
@@ -820,7 +830,8 @@ esac
             path.write_text('test')
             path.chmod(0o755)
         self.assertOk(run(self.verify))
-        for name in (SEAT, *XFCE_KEYS, 'usr/share/xsessions/xfce.desktop', 'usr/bin/fcitx5', 'etc/pulse/default.pa'):
+        for name in (SEAT, *XFCE_KEYS, *XFCE_PANEL, 'usr/share/xsessions/xfce.desktop',
+                     'usr/share/xfce4/panel/plugins/pulseaudio.desktop', 'usr/bin/fcitx5', 'etc/pulse/default.pa'):
             with self.subTest(name=name):
                 path = R / name
                 data = path.read_bytes()
@@ -830,8 +841,8 @@ esac
                 self.assertFails(run(self.verify))
                 path.write_bytes(data)
                 path.chmod(mode)
-        for qt in ('qt5', 'qt6'):
-            status.write_text(packages.replace(f'fcitx5-frontend-{qt}', 'other'))
+        for pkg in ('fcitx5-frontend-qt5', 'fcitx5-frontend-qt6', 'xfce4-pulseaudio-plugin'):
+            status.write_text(packages.replace(pkg, 'other'))
             self.assertFails(run(self.verify))
         # 이름은 남아 있어도 지워진 패키지는 설치된 것이 아니다.
         head, tail = packages.split('Package: pulseaudio\nStatus: install ok installed')
@@ -1078,6 +1089,62 @@ class Verify(Base):
         self.assertEqual(ini_sections(R / FCITX_CONFIG)['Hotkey/TriggerKeys'], {
             '0': 'Hangul', '1': 'Alt_R', '2': 'Shift+space', '3': 'Control+space'})
         outside = MOCK / 'outside-fcitx5'
+        for dst in files:
+            target = R / dst
+            target.unlink()
+            target.symlink_to(outside)
+            self.assertFails(run(verify))
+            self.assertFails(run(install))
+            self.assertFalse(outside.exists())
+            target.unlink()
+            self.assertOk(run(install))
+        self.assertOk(run(verify))
+
+    def test_xfce_panel(self):
+        import xml.etree.ElementTree as ET
+        make_rootfs()
+        verify = keep_checks('Xfce 기본 패널')
+        # Xfce 미설치 상태에서는 검사를 건너뛴다.
+        self.assertOk(run(verify))
+        install = MOCK / 'install-xfce-panel'
+        install.write_text(f'set -eu\n. {LB}/build-lib.sh\ninstall_xfce_panel {R}\n')
+        self.assertOk(run(install))
+        self.assertOk(run(install))
+        self.assertOk(run(verify))
+        hook_name = Path(XFCE_PANEL_HOOK).name
+        self.assertNotIn('.', hook_name)
+        self.assertGreater(hook_name, '55xfce4-session')
+        self.assertLess(hook_name, '99x11-common_start')
+        files = {XFCE_PANEL_XML: 'xfce4-panel.xml', XFCE_PANEL_HOOK: '66gbgo-xfce-panel'}
+        for dst, src in files.items():
+            with self.subTest(dst=dst):
+                f = R / dst
+                self.assertTrue(f.is_file() and not f.is_symlink())
+                self.assertEqual((f.stat().st_uid, f.stat().st_gid, f.stat().st_mode & 0o777), (0, 0, 0o644))
+                text = (LB / 'files/xfce4' / src).read_text()
+                self.assertEqual(f.read_text(), text)
+                f.chmod(0o600)
+                self.assertFails(run(verify))
+                f.chmod(0o644)
+                f.write_text(text + '\n<!-- modified -->\n')
+                self.assertFails(run(verify))
+                f.unlink()
+                self.assertFails(run(verify))
+                self.assertOk(run(install))
+        root = ET.fromstring((R / XFCE_PANEL_XML).read_text())
+        self.assertEqual((root.tag, root.attrib), ('channel', {'name': 'xfce4-panel', 'version': '1.0'}))
+        cfg = root.find('./property[@name="configver"]')
+        self.assertEqual(cfg.attrib, {'name': 'configver', 'type': 'int', 'value': '2'})
+        ids = [e.attrib['value'] for e in root.findall('./property[@name="panels"]/property[@name="panel-1"]/property[@name="plugin-ids"]/value')]
+        self.assertIn('19', ids)
+        self.assertLess(ids.index('6'), ids.index('19'))
+        self.assertLess(ids.index('19'), ids.index('8'))
+        pa = root.find('./property[@name="plugins"]/property[@name="plugin-19"]')
+        self.assertIsNotNone(pa)
+        self.assertEqual(pa.attrib, {'name': 'plugin-19', 'type': 'string', 'value': 'pulseaudio'})
+        # 키 단축키 속성은 비워 두어 gbgo-xfce-keys 가 미설정 항목만 끄도록 한다.
+        self.assertIsNone(pa.find('./property[@name="enable-keyboard-shortcuts"]'))
+        outside = MOCK / 'outside-xfce-panel'
         for dst in files:
             target = R / dst
             target.unlink()

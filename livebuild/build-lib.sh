@@ -124,7 +124,7 @@ install_lte_history() {
 }
 
 # 새 루트(10)와 기존 루트(28)가 같은 선택 패키지와 로그인 설정을 쓴다.
-XFCE_PACKAGES="lightdm lightdm-gtk-greeter xfce4 xfce4-terminal xserver-xorg xserver-xorg-input-libinput xauth mate-polkit im-config fcitx5-frontend-gtk3 fcitx5-frontend-qt5 fcitx5-frontend-qt6 pulseaudio mesa-utils chromium fcitx5 fcitx5-hangul fonts-noto-cjk triggerhappy"
+XFCE_PACKAGES="lightdm lightdm-gtk-greeter xfce4 xfce4-pulseaudio-plugin xfce4-terminal xserver-xorg xserver-xorg-input-libinput xauth mate-polkit im-config fcitx5-frontend-gtk3 fcitx5-frontend-qt5 fcitx5-frontend-qt6 pulseaudio mesa-utils chromium fcitx5 fcitx5-hangul fonts-noto-cjk triggerhappy"
 XFCE_CONF=etc/lightdm/lightdm.conf.d/90-gbgo-xfce.conf
 XFCE_KEYS=usr/local/bin/gbgo-xfce-keys
 XFCE_AUTOSTART=etc/xdg/autostart/gbgo-xfce-keys.desktop
@@ -134,6 +134,25 @@ install_xfce_keys() {
   done
   install -DT -o 0 -g 0 -m 755 /opt/gbgo-remote/livebuild/files/gbgo-xfce-keys "$1/$XFCE_KEYS"
   install -DT -o 0 -g 0 -m 644 /opt/gbgo-remote/livebuild/files/gbgo-xfce-keys.desktop "$1/$XFCE_AUTOSTART"
+}
+
+# 새 사용자의 첫 Xfce 로그인 기본 패널에 PulseAudio 음량 표시 플러그인을 넣는다(기존 ~/.config/xfce4 보존).
+xfce_panel_files() (
+  while read -r mode src dst; do
+    "$1" "$mode" "/opt/gbgo-remote/livebuild/files/xfce4/$src" "$2/$dst" || return 1
+  done <<'EOF'
+644 xfce4-panel.xml usr/local/share/gbgo/xfce4/xfce4-panel.xml
+644 66gbgo-xfce-panel etc/X11/Xsession.d/66gbgo-xfce-panel
+EOF
+)
+
+install_xfce_panel_file() {
+  [ "$(realpath -m "$3")" = "$3" ] || die "Xfce 패널 설정 경로에 링크가 있음: $3"
+  install -DT -o 0 -g 0 -m "$1" "$2" "$3"
+}
+
+install_xfce_panel() {
+  xfce_panel_files install_xfce_panel_file "$1" || die "Xfce 기본 패널 설정 설치 실패"
 }
 
 configure_xfce() {
