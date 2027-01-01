@@ -13,6 +13,30 @@ fi
 bad=0
 chk() { if eval "$2" >/dev/null 2>&1; then echo "OK   $1"; else echo "FAIL $1"; bad=$((bad + 1)); fi; }
 
+xfce_packages() {
+  states=$(dpkg-query --admindir="$R/var/lib/dpkg" -W -f='${db:Status-Status}\n' $XFCE_PACKAGES) || return 1
+  for state in $states; do [ "$state" = installed ] || return 1; done
+  [ -n "$states" ]
+}
+xfce_files() {
+  for tool in sbin/lightdm lib/xorg/Xorg bin/startxfce4 bin/xfce4-session bin/xfce4-terminal \
+              bin/im-config bin/fcitx5 bin/pulseaudio bin/pactl bin/glxinfo; do
+    [ -x "$R/usr/$tool" ] || return 1
+  done
+  [ -s "$R/usr/share/xsessions/xfce.desktop" ] &&
+    [ -s "$R/usr/share/xgreeters/lightdm-gtk-greeter.desktop" ] &&
+    [ -s "$R/etc/X11/Xsession.d/70im-config_launch" ] &&
+    [ -s "$R/etc/pulse/default.pa" ]
+}
+# 30단계와 40단계 사이에 환경변수가 사라져도 부분 설치를 검사한다.
+if [ "${GBGO_XFCE:-0}" = 1 ] || [ -e "$R/$XFCE_CONF" ] || [ -e "$R/usr/sbin/lightdm" ] ||
+   [ -e "$R/usr/share/xsessions/xfce.desktop" ] || grep -Eq '^Package: (lightdm|xfce4-session)$' "$R/var/lib/dpkg/status"; then
+  chk "Xfce CUI 기본" '[ -L "$R/etc/systemd/system/default.target" ] && [ "$(systemctl --root="$R" get-default)" = multi-user.target ]'
+  chk "Xfce 로그인 설정" 'cmp /opt/gbgo-remote/livebuild/files/90-gbgo-xfce.conf "$R/$XFCE_CONF"'
+  chk "Xfce 패키지" "xfce_packages"
+  chk "Xfce 세션·입력기·PulseAudio" "xfce_files"
+fi
+
 # 부팅 때 켜지는지: 활성 링크가 실제 유닛을 가리키고 마스크되지 않았어야 한다.
 enabled() { # $1=루트 나머지=서비스
   en_r=$1; shift
@@ -39,6 +63,8 @@ modload_order() { # $1=gbgo-modload
   [ "$mo" = "msm rmtfs_mem ipa qcom_q6v5_pas " ]
 }
 
+# 28-xfce 가 강제로 꺼지면 남는다. 그대로 배포하면 기기에서 패키지를 설치해도 서비스가 시작되지 않는다.
+chk "서비스 시작 차단 없음" "[ ! -e $R/usr/sbin/policy-rc.d ] && [ ! -L $R/usr/sbin/policy-rc.d ]"
 chk "SSH 호스트 키 제거" "no_host_keys $R"
 chk "부팅 지뢰 제거(netcheck/livelog/diag자동)" "! [ -e $R/etc/systemd/system/timers.target.wants/gbgo-netcheck.timer ] && ! [ -e $R/etc/systemd/system/sysinit.target.wants/gbgo-livelog.service ] && ! [ -e $R/etc/systemd/system/timers.target.wants/gbgo-diag.timer ]"
 chk "gbgo-diag IMEI 마스킹"     "grep -q '<REDACTED>' $R/usr/local/sbin/gbgo-diag"

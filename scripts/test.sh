@@ -18,7 +18,7 @@ for f in livebuild/*.sh livebuild/*.sh.example scripts/*.sh dts/*.sh kernel/*.sh
 done
 
 # 2) 리눅스로 가는 파일은 LF 여야 함 (CRLF 로 실기에서 깨진 적 있음)
-for f in livebuild/*.sh livebuild/*.sh.example scripts/*.sh tests/*.py tests/*.c tests/*.h kernel/*.sh kernel/*.config livebuild/files/*.cfg livebuild/files/gbgo-* livebuild/files/desktop/* livebuild/files/audio/* livebuild/files/modprobe/* drivers/bq25710/* drivers/ps8743/* drivers/s2mm005/* dts/*.dts; do
+for f in livebuild/*.sh livebuild/*.sh.example scripts/*.sh tests/*.py tests/*.c tests/*.h kernel/*.sh kernel/*.config livebuild/files/*.cfg livebuild/files/*.conf livebuild/files/gbgo-* livebuild/files/desktop/* livebuild/files/audio/* livebuild/files/modprobe/* drivers/bq25710/* drivers/ps8743/* drivers/s2mm005/* dts/*.dts; do
   [ -f "$f" ] || continue
   grep -q "$(printf '\r')" "$f" && fail "CRLF in $f"
 done
@@ -67,7 +67,7 @@ T=$(mktemp -d "${TMPDIR:-/tmp}/gbgo-test.XXXXXXXX") && : > "$T/gbgo-test-marker"
 # 전용 임시 폴더가 맞을 때만 지운다.
 clean_tmp() { case "$T" in */gbgo-test.????????) [ ! -f "$T/gbgo-test-marker" ] || rm -rf "$T" ;; esac; }
 trap clean_tmp EXIT
-NEED="python3 unshare mkfs.vfat fsck.vfat mcopy mdel mkfs.ext4 e2fsck sfdisk dtc fdtget grub-script-check grub-editenv dpkg-query gcc"
+NEED="python3 unshare mkfs.vfat fsck.vfat mcopy mdel mkfs.ext4 e2fsck sfdisk dtc fdtget grub-script-check grub-editenv dpkg-query systemctl gcc"
 # 표준 입력으로 받은 소스를 임시 폴더에 풀고 $1 을 실행하는 스크립트
 RUNNER='d=$(mktemp -d /tmp/gbgo-test.XXXXXXXX) || exit 1
 case "$d" in /tmp/gbgo-test.????????) ;; *) exit 1 ;; esac

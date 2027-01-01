@@ -5,6 +5,12 @@ set -eu
 B=/root/gbgo-build
 SRC=/opt/gbgo-remote
 . "$SRC/livebuild/build-lib.sh"
+# 기본은 기존 CUI 묶음. GBGO_XFCE=1도 로그인 화면을 자동으로 시작하지 않는다.
+case "${GBGO_XFCE:-0}" in
+  0) extra= ;;
+  1) extra=,$(printf '%s' "$XFCE_PACKAGES" | tr ' ' ',') ;;
+  *) die "GBGO_XFCE는 0 또는 1이어야 함" ;;
+esac
 mkdir -p "$B"
 # 강제 종료로 /dev 바인드가 남아 있으면 삭제가 호스트 장치 노드까지 닿는다. 시작 전에 확인하고 중단한다.
 assert_no_mounts "$B"
@@ -27,9 +33,10 @@ if [ -n "${GBGO_SNAPSHOT:-}" ]; then
   set -- "$@" --aptopt='Acquire::Check-Valid-Until "false"'
 fi
 rc=0
-mmdebstrap "$@" --include="$BASE,$KERNEL,$FW,$NET,$WWAN,$HW" trixie "$NEW" "$MIRROR" > "$LOG" 2>&1 || rc=$?
+mmdebstrap "$@" --include="$BASE,$KERNEL,$FW,$NET,$WWAN,$HW$extra" trixie "$NEW" "$MIRROR" > "$LOG" 2>&1 || rc=$?
 tail -25 "$LOG"
 [ "$rc" = 0 ] || die "mmdebstrap 실패 (종료 코드 $rc, 로그 $LOG). 기존 rootfs 는 그대로 둠"
+if [ -n "$extra" ]; then configure_xfce "$NEW"; fi
 
 # 빌드 PC 이름을 남기지 않고, 새 루트의 링크도 따라 쓰지 않는다.
 rm -f "$NEW/etc/hostname"

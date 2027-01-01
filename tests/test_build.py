@@ -7,6 +7,17 @@ from gbgolib import boot_pairs, fake_initrd, fake_kernel, sha, write_exe
 
 LB = SRC / 'livebuild'
 OUT = SRC / 'out'
+XFCE = set('lightdm lightdm-gtk-greeter xfce4 xfce4-terminal xserver-xorg xserver-xorg-input-libinput '
+           'xauth mate-polkit im-config fcitx5-frontend-gtk3 fcitx5-frontend-qt5 fcitx5-frontend-qt6 '
+           'pulseaudio mesa-utils chromium fcitx5 fcitx5-hangul fonts-noto-cjk triggerhappy'.split())
+SEAT = 'etc/lightdm/lightdm.conf.d/90-gbgo-xfce.conf'
+
+
+def cui_target(root):
+    unit = root / 'usr/lib/systemd/system/multi-user.target'
+    unit.parent.mkdir(parents=True, exist_ok=True)
+    unit.write_text('[Unit]\nDescription=Multi-User System\n')
+    (root / 'etc/systemd/system').mkdir(parents=True, exist_ok=True)
 
 
 def keep_checks(*names):
@@ -135,6 +146,20 @@ exit {rc}
                     self.assertIn('localhost.localdomain', text)
                 self.assertNotIn('builder.invalid', text)
                 self.assertEqual(target.read_text(), '192.0.2.1 builder.invalid\n')
+
+    def test_xfce_opt_in(self):
+        self.mmdebstrap(0)
+        cui_target(Path('/tmp/newroot'))
+        for mode in (None, '0', '1'):
+            p = run(LB / '10-rootfs.sh', env={'GBGO_XFCE': mode} if mode else {})
+            self.assertOk(p)
+            args = Path('/tmp/mmdebstrap.args').read_text().split()
+            packages = next(a for a in args if a.startswith('--include=')).split('=', 1)[1].split(',')
+            self.assertEqual(XFCE.intersection(packages), XFCE if mode == '1' else set())
+            self.assertEqual((R / SEAT).exists(), mode == '1')
+        self.assertEqual((R / 'etc/systemd/system/default.target').readlink().name, 'multi-user.target')
+        self.assertFails(run(LB / '10-rootfs.sh', env={'GBGO_XFCE': 'yes'}))
+        self.assertTrue((R / SEAT).is_file())
 
     def test_partial_kernel_list(self):
         make_rootfs()
@@ -666,6 +691,154 @@ printf '%s\0' "$0" "$@"
         self.assertEqual(argv[:4], [str(MOCK / 'labwc'), '-c', str(rc), '-S'])
         self.assertEqual(argv[5:], [''])
         self.assertEqual(shlex.split(argv[4]), expected)
+
+
+class Xfce(Base):
+    def setUp(self):
+        super().setUp()
+        make_rootfs()
+        cui_target(R)
+        with (R / 'var/lib/dpkg/status').open('a') as status:
+            status.write('\nPackage: systemd\nStatus: install ok installed\nArchitecture: arm64\n'
+                         'Version: 1\nMaintainer: test\nDescription: test\n\n')
+        self.verify = keep_checks('Xfce')
+        self.install = LB / '28-xfce.sh'
+        self.default = R / 'etc/systemd/system/default.target'
+        self.policy = R / 'usr/sbin/policy-rc.d'
+        write_exe(MOCK / 'mount', '#!/bin/sh\nfor a; do t=$a; done\nmkdir -p "$t"\nexec /usr/bin/mount -t tmpfs gbgo-test "$t"\n')
+        write_exe(MOCK / 'chroot', '''#!/bin/sh
+test "$1" = /root/gbgo-build/rootfs || exit 96
+shift 3
+while case "$1" in *=*) true;; *) false;; esac; do shift; done
+[ "$1" = apt-get ] || exit 97
+echo "$@" >> /tmp/mock/xfce-apt.log
+case " $* " in *" install "*)
+  # 설치 스크립트가 chroot 에서 데몬을 띄우지 못해야 한다.
+  sh /root/gbgo-build/rootfs/usr/sbin/policy-rc.d triggerhappy start
+  echo "policy $?" >> /tmp/mock/policy.log ;;
+esac
+[ "$2" != "$FAIL" ] || exit 23
+''')
+
+    def test_install(self):
+        self.assertOk(run(self.verify))
+        self.assertOk(run(self.install))
+        cmd = next(l.split() for l in (MOCK / 'xfce-apt.log').read_text().splitlines() if ' install ' in l)
+        self.assertIn('--no-install-recommends', cmd)
+        self.assertIn('--no-remove', cmd)
+        self.assertEqual((MOCK / 'policy.log').read_text(), 'policy 101\n')
+        self.assertFalse(self.policy.exists())
+        self.assertEqual({v for v in cmd[2:] if not v.startswith('-')}, XFCE)
+        self.assertEqual(self.default.readlink().name, 'multi-user.target')
+        self.assertEqual((R / SEAT).read_text().splitlines(),
+                         ['[Seat:*]', 'greeter-session=lightdm-gtk-greeter', 'user-session=xfce'])
+        self.assertFails(run(self.verify))  # apt 모형은 패키지를 설치하지 않는다.
+        self.assertFalse(any(m.startswith(str(R) + '/') for m in mounts()))
+
+    def test_verify_partial(self):
+        session = R / 'usr/share/xsessions/xfce.desktop'
+        session.parent.mkdir(parents=True)
+        session.write_text('Exec=startxfce4\n')
+        self.assertFails(run(self.verify))
+
+    def test_verify_xfce(self):
+        self.assertOk(run(self.install))
+        status = R / 'var/lib/dpkg/status'
+        packages = ''.join(f'Package: {name}\nStatus: install ok installed\nArchitecture: arm64\n'
+                           'Version: 1\nMaintainer: test\nDescription: test\n\n' for name in sorted(XFCE))
+        status.write_text(packages)
+        files = ('usr/sbin/lightdm usr/lib/xorg/Xorg usr/bin/startxfce4 usr/bin/xfce4-session '
+                 'usr/bin/xfce4-terminal usr/bin/im-config usr/bin/fcitx5 usr/bin/pulseaudio '
+                 'usr/bin/pactl usr/bin/glxinfo usr/share/xsessions/xfce.desktop '
+                 'usr/share/xgreeters/lightdm-gtk-greeter.desktop etc/X11/Xsession.d/70im-config_launch '
+                 'etc/pulse/default.pa').split()
+        for name in files:
+            path = R / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text('test')
+            path.chmod(0o755)
+        self.assertOk(run(self.verify))
+        for name in (SEAT, 'usr/share/xsessions/xfce.desktop', 'usr/bin/fcitx5', 'etc/pulse/default.pa'):
+            with self.subTest(name=name):
+                path = R / name
+                data = path.read_bytes()
+                path.write_bytes(b'user-session=labwc' if name == SEAT else b'')
+                path.chmod(0o644)
+                self.assertFails(run(self.verify))
+                path.write_bytes(data)
+                path.chmod(0o755)
+        for qt in ('qt5', 'qt6'):
+            status.write_text(packages.replace(f'fcitx5-frontend-{qt}', 'other'))
+            self.assertFails(run(self.verify))
+        # 이름은 남아 있어도 지워진 패키지는 설치된 것이 아니다.
+        head, tail = packages.split('Package: pulseaudio\nStatus: install ok installed')
+        status.write_text(head + 'Package: pulseaudio\nStatus: deinstall ok config-files' + tail)
+        self.assertFails(run(self.verify))
+        status.write_text(packages)
+        self.assertOk(run(self.verify))
+        self.default.unlink()
+        self.default.symlink_to('/usr/lib/systemd/system/graphical.target')
+        self.assertFails(run(self.verify))
+
+    def test_unsafe_root(self):
+        status = R / 'var/lib/dpkg/status'
+        original = status.read_text()
+        status.write_text(original.replace('arm64', 'amd64'))
+        self.assertFails(run(self.install))
+        status.write_text(original)
+        # 강제 종료로 남은 마운트 위에 겹쳐 작업하지 않는다.
+        mount_tmpfs(R / 'proc')
+        self.assertFails(run(self.install))
+        self.assertIn(str(R / 'proc'), mounts())
+        subprocess.run(['umount', str(R / 'proc')], check=True)
+        # 직접 만든 정책 파일은 덮거나 지우지 않는다.
+        self.policy.parent.mkdir(parents=True)
+        self.policy.write_text('#!/bin/sh\nexit 0\n')
+        self.assertFails(run(self.install))
+        self.assertEqual(self.policy.read_text(), '#!/bin/sh\nexit 0\n')
+        self.policy.unlink()
+        R.rename(B / 'other')
+        R.symlink_to(B / 'other')
+        self.assertFails(run(self.install))
+        self.assertFalse((MOCK / 'xfce-apt.log').exists())
+
+    def test_xfce_target_failure(self):
+        write_exe(MOCK / 'systemctl', '#!/bin/sh\nexit 19\n')
+        self.assertFails(run(self.install))
+        self.assertNotIn(' install ', (MOCK / 'xfce-apt.log').read_text())
+        self.assertFalse(any(m.startswith(str(R) + '/') for m in mounts()))
+
+    def test_linked_config_dir(self):
+        outside = B / 'outside'
+        outside.mkdir()
+        (R / 'etc/lightdm').symlink_to(outside)
+        self.assertFails(run(self.install))
+        self.assertEqual(list(outside.iterdir()), [])
+
+    def test_apt_failure(self):
+        (R / 'etc/resolv.conf').write_text('keep')
+        for step in ('update', 'install'):
+            with self.subTest(step=step):
+                p = run(self.install, env={'FAIL': step})
+                self.assertEqual(p.returncode, 23, p.out)
+                self.assertEqual((R / 'etc/resolv.conf').read_text(), 'keep')
+                self.assertFalse(self.policy.exists())
+                self.assertFalse(any(m.startswith(str(R) + '/') for m in mounts()))
+
+    def test_killed_run_leaves_policy(self):
+        """강제 종료로 남은 차단 파일은 검사에서 걸리고, 다시 실행하면 정리된다."""
+        name = 'scripts/verify-rootfs.sh'
+        (SRC / name).write_bytes((hostns.TREE / name).read_bytes())
+        verify = keep_checks('서비스 시작 차단')
+        self.assertOk(run(verify))
+        write_exe(MOCK / 'systemctl', '#!/bin/sh\nkill -9 $PPID\n')
+        self.assertFails(run(self.install))
+        self.assertTrue(self.policy.exists())
+        self.assertFails(run(verify))
+        (MOCK / 'systemctl').unlink()
+        hostns.umount_below(R)
+        self.assertOk(run(self.install))
+        self.assertOk(run(verify))
 
 
 class Verify(Base):

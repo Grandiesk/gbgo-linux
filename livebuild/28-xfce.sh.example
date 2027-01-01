@@ -1,0 +1,55 @@
+#!/bin/sh
+# 선택 단계. 실행 중인 기기 대신 준비된 arm64 빌드 루트에만 적용한다.
+set -eu
+B=/root/gbgo-build
+R=$B/rootfs
+. /opt/gbgo-remote/livebuild/build-lib.sh
+[ "$(realpath -e "$R")" = "$R" ] && [ -s "$R/var/lib/dpkg/status" ] ||
+  die "빌드 루트를 확인할 수 없음: $R"
+assert_no_mounts "$R"
+[ "$(dpkg-query --admindir="$R/var/lib/dpkg" -W -f='${Architecture}' systemd)" = arm64 ] ||
+  die "arm64 systemd 빌드 루트가 아님"
+for d in etc usr proc sys dev; do
+  [ -d "$R/$d" ] && [ ! -L "$R/$d" ] || die "잘못된 루트 디렉터리: $d"
+done
+# chroot 에는 실행 중인 systemd 가 없어 설치 스크립트가 triggerhappy 등의 SysV 스크립트를 직접 실행한다.
+# 그 데몬이 빌드 PC 의 /dev 를 잡지 않도록 설치하는 동안만 서비스 시작을 거부한다.
+POLICY=$R/usr/sbin/policy-rc.d
+if [ -e "$POLICY" ] || [ -L "$POLICY" ]; then
+  # 강제로 꺼진 이전 실행이 남긴 것만 다시 쓴다.
+  [ ! -L "$POLICY" ] && grep -qx '# gbgo 28-xfce' "$POLICY" || die "기존 policy-rc.d 를 먼저 확인할 것: $POLICY"
+fi
+chr() {
+  chroot "$R" /usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin \
+    DEBIAN_FRONTEND=noninteractive SYSTEMD_OFFLINE=1 "$@"
+}
+cleanup() {
+  rc=$?
+  trap - EXIT
+  for m in dev/pts dev sys proc; do
+    if mountpoint -q "$R/$m"; then
+      umount "$R/$m" || { echo "!! $R/$m 마운트 해제 실패" >&2; rc=1; }
+    fi
+  done
+  restore_resolver "$R" || rc=1
+  rm -f "$POLICY" || rc=1
+  exit "$rc"
+}
+trap cleanup EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+mount -t proc proc "$R/proc"
+mount -t sysfs sys "$R/sys"
+mount --bind /dev "$R/dev"
+mount --bind /dev/pts "$R/dev/pts"
+use_host_resolver "$R"
+mkdir -p "$R/usr/sbin"
+printf '%s\n' '#!/bin/sh' '# gbgo 28-xfce' 'exit 101' > "$POLICY"
+chmod 755 "$POLICY"
+chr apt-get update -qq
+# 설치 도중 실패해도 LightDM이 다음 기본 부팅을 차지하지 않도록 먼저 설정한다.
+configure_xfce "$R"
+chr apt-get install -y --no-install-recommends --no-remove $XFCE_PACKAGES
+chr apt-get clean
+record_packages "$R" "$B/rootfs-packages.tsv"

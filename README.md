@@ -12,7 +12,7 @@ Windows의 1회 부팅 항목에서 내장 ESP의 GRUB을 시작한다. GRUB은 
 | --- | --- |
 | 기존 실기 기록 | Debian `7.3.4+deb13-arm64`에서 USB 부팅, BQ25710·PS8743·S2MM005 DKMS 모듈, BQ25710 워치독 175초 설정·되읽기(`0xe70e`) 및 `charge_limit` 전환(100→충전, 85→정지), PS8743 시험 DTB 1회 부팅(USB 루트 유지, 칩 ID `0x87`/`0x41`, 모드 `0xba`/`0xbe`/`0xab` 되읽기·100회 전환, `s2mm005` 연동), `gbgo-powerlog` 충전기 미등록 시 빈칸 기록, `gbgo-lte-status` 설치·실기 실행(종료 코드 1·식별자 미출력, LTE 서비스·모듈 순서·펌웨어·USIM 인식·망 탐색 확인), labwc, 한글 입력과 덮개 소등을 확인했다. 브라우저는 USB 쓰기를 줄이기 위해 RAM 프로필을 쓴다. 새 북마크 등 일부 데이터는 재부팅 시 사라질 수 있다. |
 | [2026-12-13 보관 이미지](docs/build-record.md#보관-이미지의-패키지-버전) | 원본과 gzip 해제본은 모두 5,743,050,752바이트이며 기록한 SHA-256과 일치했다. 과거의 26개 점검 통과 기록은 현재 공개본에서 재실행한 결과가 아니다. |
-| 시험 단계 | Linux `7.4-rc5` 기반 커스텀 커널의 initrd 없는 부팅, S2MM005 실기 인터럽트 처리·IRQ 요청 실패 폴백·케이블 연결/분리·방향 전환, PS8743 양방향 SuperSpeed 연결·물리적 배선 포트·`s2mm005` REVERSE 연동·절전 복귀(DP·액세서리는 포트 드라이버 부재로 미시험), 사용자 공간 스크립트(밝기·Fn+F9 연타·덮개·`desktop`/`crd`·브라우저 프로필 보존·배포 후 부팅 직후 preload 대기 및 안내 확인(실행 중 최대 60초, 미실행 시 2초)) 및 CRD 전체 화면 `Alt+Tab`·`Alt+F4`·CUI 복귀·`gbgo-desktop` 비회귀(headless 실행만 확인), BQ25710 어댑터 연결·분리·히스테리시스·워치독 만료·I2C 오류 경로 및 재부팅 자동 적재, 모뎀 초기화 오류(`DOG detects stalled initialization`) 원인·빈도, LTE 망 등록·데이터 연결(`gbgo-lte-status` 종료 코드 0·IP/경로/DNS)·Wi-Fi 끈 상태 통신·재연결·절전 복귀, 화면·USB-C 관련 GPIO 충돌 여부는 추가 실기 검증이 필요하다. |
+| 시험 단계 | Linux `7.4-rc5` 기반 커스텀 커널의 initrd 없는 부팅, S2MM005 실기 인터럽트 처리·IRQ 요청 실패 폴백·케이블 연결/분리·방향 전환, PS8743 양방향 SuperSpeed 연결·물리적 배선 포트·`s2mm005` REVERSE 연동·절전 복귀(DP·액세서리는 포트 드라이버 부재로 미시험), 사용자 공간 스크립트(밝기·Fn+F9 연타·덮개·`desktop`/`crd`·브라우저 프로필 보존·배포 후 부팅 직후 preload 대기 및 안내 확인(실행 중 최대 60초, 미실행 시 2초)) 및 CRD 전체 화면 `Alt+Tab`·`Alt+F4`·CUI 복귀·`gbgo-desktop` 비회귀(headless 실행만 확인), BQ25710 어댑터 연결·분리·히스테리시스·워치독 만료·I2C 오류 경로 및 재부팅 자동 적재, 모뎀 초기화 오류(`DOG detects stalled initialization`) 원인·빈도, LTE 망 등록·데이터 연결(`gbgo-lte-status` 종료 코드 0·IP/경로/DNS)·Wi-Fi 끈 상태 통신·재연결·절전 복귀, Phase 3 LightDM/Xfce(Xorg) 수동 시작·로그인 화면 입력(evdev/libinput 키보드·터치패드)·가속·한글 입력·PulseAudio 재생/음량 키/출력 전환·덮개 절전 복귀(패키지 19종·LightDM 설정 설치 및 CUI 기본 유지만 확인), 화면·USB-C 관련 GPIO 충돌 여부는 추가 실기 검증이 필요하다. |
 
 ## 소스 구성
 
@@ -23,7 +23,7 @@ Windows의 1회 부팅 항목에서 내장 ESP의 GRUB을 시작한다. GRUB은 
 
 ## 재현 범위와 준비물
 
-저장소 루트에서 다음 명령으로 소스 구문과 회귀 시험을 돌린다. 임시 폴더의 파일과 모의 명령만 쓰며 디스크 기록이나 부팅을 수행하지 않고 관리자 권한도 필요 없다. Linux 시험에는 Python 3, dosfstools, mtools, e2fsprogs, fdisk, device-tree-compiler, grub-common, gcc와 비특권 사용자 네임스페이스가 필요하다. Windows에서는 Git Bash로 실행하며 Linux 시험은 WSL Debian에서, ESP 교체·복구(`setup`) 시험은 기본적으로 Windows PowerShell 5.1(`powershell.exe`)에서 돈다. 환경이 없는 시험은 `SKIP`으로 표시한다.
+저장소 루트에서 다음 명령으로 소스 구문과 회귀 시험을 돌린다. 임시 폴더의 파일과 모의 명령만 쓰며 디스크 기록이나 부팅을 수행하지 않고 관리자 권한도 필요 없다. Linux 시험에는 Python 3, dosfstools, mtools, e2fsprogs, fdisk, device-tree-compiler, grub-common, systemctl, gcc와 비특권 사용자 네임스페이스가 필요하다. Windows에서는 Git Bash로 실행하며 Linux 시험은 WSL Debian에서, ESP 교체·복구(`setup`) 시험은 기본적으로 Windows PowerShell 5.1(`powershell.exe`)에서 돈다. 환경이 없는 시험은 `SKIP`으로 표시한다.
 
 ```sh
 sh scripts/test.sh
@@ -36,6 +36,12 @@ sh scripts/test.sh
 3. 기존 이미지는 실기 루트 스냅샷을 가져와 [USB 이미지 조립](livebuild/30-image.sh), [내장 ESP 패키지 생성](livebuild/40-internal-boot.sh), 압축과 검증 순으로 만들었다. 패키지 버전과 스냅샷 절차는 [빌드 기록](docs/build-record.md)에 있다. mmdebstrap, QEMU user, GRUB arm64 EFI, dosfstools, mtools, e2fsprogs를 사용한다. 부분 재빌드 스크립트는 준비된 루트를 가정한다.
 
 외부 커널 소스와 기본 설정, 실기 스냅샷, 계정·네트워크 설정, 펌웨어 및 완성 이미지는 포함하지 않는다. 공개본만으로 동일한 이미지를 만들 수 없다. 드라이버 등의 백업은 별도 보관 중이며, 요청이 있으면 재배포가 허용된 파일에 한해 업로드할 수 있다. [Windows 드라이버 버전 목록](docs/windows-drivers.md)은 백업의 INF 메타데이터만 정리했다.
+
+### 선택 설치 예제 — LightDM과 Xfce
+
+새 빌드는 기본적으로 기존 CUI 패키지 구성을 유지한다. [10단계](livebuild/10-rootfs.sh.example)를 처음부터 실행할 때만 `GBGO_XFCE=1`을 지정한다. 이미 준비한 arm64 빌드 루트에는 10단계를 다시 실행하지 말고, 백업 후 이미지 조립 전에 [28-xfce.sh.example](livebuild/28-xfce.sh.example)을 별도로 실행한다. 이 예제는 `/root/gbgo-build/rootfs`를 직접 변경하며 기존 기기 설정 단계를 대체하지 않는다.
+
+두 경로 모두 [90-gbgo-xfce.conf](livebuild/files/90-gbgo-xfce.conf)를 `/etc/lightdm/lightdm.conf.d/`에 설치하고 기본 부팅은 `multi-user.target`으로 유지한다. 2027-01-01 실기에 패키지 19종과 LightDM 설정을 설치해 CUI 기본 타깃 유지를 확인했으나 LightDM 시작·세션·소리 재생은 실기 미확인인 [Phase 3](PLAN.md#phase-3--일반-사용자용-로컬-데스크톱) 구성이다. `pulseaudio`를 포함하므로 설치하면 CUI·SSH 로그인만으로도 PulseAudio 사용자 서비스가 자동 시작된다(끄려면 `systemctl --global disable pulseaudio.socket pulseaudio.service` 후 재로그인). 관리자가 labwc 종료 후 `systemctl start lightdm`으로 Xfce(Xorg) 로그인을 시작한다. 로그아웃 후 다른 VT에서 `systemctl stop lightdm`으로 콘솔에 복귀한다.
 
 ## 다음 작업
 
