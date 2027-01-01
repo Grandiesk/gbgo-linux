@@ -9,6 +9,18 @@ install_lid_policy() {
   install -DT -m 644 /opt/gbgo-remote/livebuild/files/gbgo-lid.conf "$lid_conf"
 }
 
+install_audio_file() {
+  [ "$(realpath -m "$1/$3")" = "$1/$3" ] || die "오디오 설정 경로에 링크가 있음: $3"
+  install -DT -m "$4" "/opt/gbgo-remote/livebuild/files/audio/$2" "$1/$3"
+}
+
+install_audio() {
+  install_audio_file "$1" asound.conf etc/asound.conf 644
+  install_audio_file "$1" gbgo-volume usr/local/sbin/gbgo-volume 755
+  install_audio_file "$1" gbgo-audio-routes.sh usr/local/sbin/gbgo-audio-routes 755
+  install_audio_file "$1" gbgo-keys.conf etc/triggerhappy/triggers.d/gbgo-keys.conf 644
+}
+
 # 새 루트(10)와 기존 루트(28)가 같은 선택 패키지와 로그인 설정을 쓴다.
 XFCE_PACKAGES="lightdm lightdm-gtk-greeter xfce4 xfce4-terminal xserver-xorg xserver-xorg-input-libinput xauth mate-polkit im-config fcitx5-frontend-gtk3 fcitx5-frontend-qt5 fcitx5-frontend-qt6 pulseaudio mesa-utils chromium fcitx5 fcitx5-hangul fonts-noto-cjk triggerhappy"
 XFCE_CONF=etc/lightdm/lightdm.conf.d/90-gbgo-xfce.conf

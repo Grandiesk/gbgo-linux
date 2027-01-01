@@ -1,0 +1,90 @@
+#!/bin/sh
+# triggerhappy(root) 또는 gbgo 사용자. PulseAudio 쓰기 실패를 ALSA 성공으로 숨기지 않는다.
+set -eu
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export LC_ALL=C
+[ "$#" -eq 1 ] || exit 2
+case "${1:-}" in
+  up|down|mute|status) ;;
+  *) echo "usage: gbgo-volume up|down|mute|status" >&2; exit 2 ;;
+esac
+
+pulse() {
+  set -- env -i PATH="$PATH" LC_ALL=C XDG_RUNTIME_DIR="$runtime" \
+    PULSE_SERVER="unix:$runtime/pulse/native" pactl "$@"
+  if [ "$caller" = 0 ]; then
+    set -- runuser -u gbgo -- "$@"
+  fi
+  timeout 4 "$@"
+}
+
+# Waybar 표시: U+F026 음소거 / U+F027 낮음 / U+F028 높음
+show() {
+  if [ "$2" = yes ]; then printf '\357\200\246  음소거\n'
+  elif [ "$1" -lt 45 ]; then printf '\357\200\247  %d%%\n' "$1"
+  else printf '\357\200\250  %d%%\n' "$1"; fi
+}
+refresh() { pkill -RTMIN+8 -x waybar 2>/dev/null || true; }
+
+sink=@DEFAULT_SINK@
+if uid=$(id -u gbgo 2>/dev/null) && runtime=/run/user/$uid &&
+   [ -S "$runtime/pulse/native" ] && command -v pactl >/dev/null; then
+  caller=$(id -u)
+  [ "$caller" = 0 ] || [ "$caller" = "$uid" ] || exit 1
+  if pulse info >/dev/null 2>&1; then
+    case "$1" in
+      up|status)
+        levels=$(pulse get-sink-volume "$sink")
+        # 가장 큰 채널 기준. 키 반복으로 100%를 넘어 증폭하지 않는다.
+        vol=$(printf '%s\n' "$levels" | awk '
+          { for (i=1;i<=NF;i++) if ($i ~ /^[0-9]+%$/ && (!seen || $i+0 > max)) {max=$i+0; seen=1} }
+          END {if (!seen) exit 1; print max}')
+        if [ "$1" = status ]; then
+          mute=$(pulse get-sink-mute "$sink")
+          case "$mute" in "Mute: yes"|"Mute: no") ;; *) exit 1 ;; esac
+          show "$vol" "${mute#Mute: }"
+        elif [ "$vol" -lt 100 ]; then
+          step=5
+          [ "$vol" -le 95 ] || step=$((100-vol))
+          pulse set-sink-volume "$sink" "+$step%"
+        fi ;;
+      down) pulse set-sink-volume "$sink" -5% ;;
+      mute) pulse set-sink-mute "$sink" toggle ;;
+    esac
+    [ "$1" = status ] || refresh
+    exit 0
+  fi
+  echo "PulseAudio unavailable, controlling ALSA default only" >&2
+fi
+
+# ALSA default 전용. softvol 은 장치를 한 번 열어야 생긴다.
+C='GBGO Softvol'
+S=/run/gbgo-volume-alsa.saved
+if [ "$(id -u)" != 0 ]; then
+  S=/run/user/$(id -u)/gbgo-volume-alsa.saved
+fi
+if ! state=$(amixer -c0 sget "$C" 2>/dev/null); then
+  aplay -q -D default -f S16_LE -r 48000 -c 2 -d 1 /dev/zero
+  amixer -c0 -q sset "$C" 0%
+  state=$(amixer -c0 sget "$C")
+fi
+cur=$(printf '%s\n' "$state" | sed -n 's/.*\[\([0-9]*\)%\].*/\1/p' | head -1)
+[ -n "$cur" ] || exit 1
+case "$1" in
+  up) amixer -c0 -q sset "$C" 5%+; rm -f "$S" ;;
+  down) amixer -c0 -q sset "$C" 5%- ;;
+  mute)
+    if [ -f "$S" ] && [ "$cur" = 0 ]; then
+      saved=$(cat "$S")
+      amixer -c0 -q sset "$C" "$saved%"
+      rm -f "$S"
+    else
+      echo "$cur" > "$S"
+      amixer -c0 -q sset "$C" 0%
+    fi ;;
+  status)
+    mute=no
+    [ "$cur" != 0 ] || mute=yes
+    show "$cur" "$mute" ;;
+esac
+[ "$1" = status ] || refresh

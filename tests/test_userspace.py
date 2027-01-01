@@ -34,6 +34,88 @@ class Scripts(unittest.TestCase):
 
 
 class Userspace(Scripts):
+    def audio(self, name):
+        f = SRC / 'livebuild/files/audio' / ('gbgo-' + name)
+        f.write_text(f.read_text().replace('/run/', f'{MOCK}/')
+                     .replace('/usr/sbin:/usr/bin:/sbin:/bin', f'{MOCK}:/usr/sbin:/usr/bin:/sbin:/bin'))
+        self.mock('aplay', 'exit 97')
+        self.mock('id', 'case "$2" in gbgo) echo 1000;; "") echo 0;; *) exit 1;; esac')
+        self.mock('amixer', 'echo "alsa:$#:$*" >> "$log"; echo "Mono: Playback 140 [55%]"')
+        self.mock('pactl', 'exit 97')
+        return f
+
+    def test_audio_pulse(self):
+        f = self.audio('volume')
+        r = MOCK / 'user/1000'
+        (r / 'pulse').mkdir(parents=True)
+        sock = socket.socket(socket.AF_UNIX)
+        self.addCleanup(sock.close)
+        sock.bind(str(r / 'pulse/native'))
+        self.mock('runuser', '[ "$1 $2 $3" = "-u gbgo --" ] || exit 90\nshift 3; exec "$@"')
+        self.mock('pactl', f'''[ "$XDG_RUNTIME_DIR" = "{r}" ] && [ "$PULSE_SERVER" = "unix:{r}/pulse/native" ] || exit 91
+echo "$*" >> "$log"
+case "$1" in
+  info) test ! -f "$log.off";;
+  get-sink-volume) echo "Volume: left: 1 / 25% / -36 dB, right: 1 / $(cat "$log.vol")% / -36 dB";;
+  get-sink-mute) echo "Mute: $(cat "$log.mute")";;
+  set-sink-*) test ! -f "$log.fail";;
+  *) exit 95;;
+esac''')
+        vol = MOCK / 'calls.vol'
+        vol.write_text('28')
+        mute = MOCK / 'calls.mute'
+        mute.write_text('no')
+        self.mock('pkill', 'echo "pkill $*" >> "$log"; exit 1')
+        self.assertEqual(run(f, 'status').out.strip(), '\uf027  28%')
+        self.assertNotIn('pkill', self.log.read_text())
+        mute.write_text('yes')
+        self.assertEqual(run(f, 'status').out.strip(), '\uf026  음소거')
+        for key, action in [('up', 'volume @DEFAULT_SINK@ +5%'), ('down', 'volume @DEFAULT_SINK@ -5%'),
+                            ('mute', 'mute @DEFAULT_SINK@ toggle')]:
+            self.assertEqual(run(f, key).returncode, 0)
+            self.assertIn('set-sink-' + action, self.log.read_text())
+            self.assertEqual(self.log.read_text().splitlines()[-1], 'pkill -RTMIN+8 -x waybar')
+        vol.write_text('99')
+        self.assertEqual(run(f, 'up').returncode, 0)
+        self.assertIn('set-sink-volume @DEFAULT_SINK@ +1%', self.log.read_text())
+        (MOCK / 'calls.fail').touch()
+        self.assertNotEqual(run(f, 'mute').returncode, 0)
+        self.assertNotIn('alsa:', self.log.read_text())
+        (MOCK / 'calls.off').touch()
+        self.assertIn('\uf028  55%', run(f, 'status').out)
+
+    def test_audio_alsa(self):
+        f = self.audio('volume')
+        self.assertNotEqual(run(f, 'up ; exit 0').returncode, 0)
+        self.assertFalse(self.log.exists())
+        for key, arg in [('up', '5%+'), ('down', '5%-'), ('mute', '0%')]:
+            self.assertEqual(run(f, key).returncode, 0)
+            self.assertIn('alsa:5:-c0 -q sset GBGO Softvol ' + arg, self.log.read_text())
+        self.mock('amixer', 'echo "alsa:$#:$*" >> "$log"; echo "Mono: Playback 0 [0%]"')
+        self.assertIn('\uf026  음소거', run(f, 'status').out)
+        self.assertEqual(run(f, 'mute').returncode, 0)
+        self.assertIn('alsa:5:-c0 -q sset GBGO Softvol 55%', self.log.read_text())
+
+    def test_audio_routes(self):
+        f = self.audio('audio-routes.sh')
+        self.mock('amixer', '''if [ "$2" = cget ]; then
+  [ "$#" = 3 ] && [ "$3" = "iface=CARD,name=Headphone Jack" ] || exit 91
+  echo "  : values=$JACK"
+else echo "$*" >> "$log"; fi''')
+        self.assertEqual(run(f).returncode, 0)
+        self.assertIn('TERT_MI2S_RX Audio Mixer MultiMedia1 on', self.log.read_text())
+        for key, jack, route in [('speaker', 'on', 'TERT'), ('headphone', 'off', 'PRI'),
+                                 ('auto', 'on', 'PRI'), ('auto', 'off', 'TERT')]:
+            self.log.write_text('')
+            self.assertEqual(run(f, key, env={'JACK': jack}).returncode, 0)
+            self.assertEqual(self.log.read_text().splitlines(), [
+                f'-c0 -q cset name={be}_MI2S_RX Audio Mixer MultiMedia1 {state}'
+                for be, state in [('PRI' if route == 'TERT' else 'TERT', 'off'), (route, 'on')]])
+        self.log.unlink()
+        for key in ('auto', 'bad'):
+            self.assertNotEqual(run(f, key).returncode, 0)
+        self.assertFalse(self.log.exists())
+
     def test_brightness(self):
         f = self.script('brightness')
         for maximum, cur, key, want in [(255, 255, 'up', 255), (255, 0, 'up', 25),

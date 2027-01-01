@@ -853,6 +853,22 @@ esac
 
 
 class Verify(Base):
+    def test_audio_files(self):
+        make_rootfs()
+        verify = keep_checks('오디오 한 벌')
+        self.assertFails(run(verify))
+        install = MOCK / 'install-audio'
+        install.write_text(f'set -eu\n. {LB}/build-lib.sh\ninstall_audio {R}\n')
+        self.assertOk(run(install))
+        self.assertOk(run(verify))
+        conf = R / 'etc/asound.conf'
+        conf.write_text(conf.read_text().replace('GBGO Softvol', 'Master'))
+        self.assertFails(run(verify))
+        conf.unlink()
+        conf.symlink_to(MOCK / 'outside')
+        self.assertFails(run(install))
+        self.assertFalse((MOCK / 'outside').exists())
+
     def test_lid_policy(self):
         make_rootfs()
         verify = keep_checks('덮개')

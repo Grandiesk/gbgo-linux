@@ -79,7 +79,16 @@ chk "triggerhappy root·키설정" "grep -q 'user root' $R/etc/systemd/system/tr
 chk "gbgo-hidkeys 활성"        "[ -L $R/etc/systemd/system/multi-user.target.wants/gbgo-hidkeys.service ]"
 chk "밝기/볼륨 스크립트"       "[ -x $R/usr/local/sbin/gbgo-brightness ] && [ -x $R/usr/local/sbin/gbgo-volume ] && [ -x $R/usr/local/sbin/gbgo-audio-routes ]"
 chk "asound.conf(dmix 없음)"   "grep -q softvol $R/etc/asound.conf && ! grep -q 'type dmix' $R/etc/asound.conf"
-chk "오디오 경로 = 스피커"     "grep -q TERT_MI2S $R/usr/local/sbin/gbgo-audio-routes"
+audio_files() {
+  audio=/opt/gbgo-remote/livebuild/files/audio
+  for path in etc/asound.conf usr/local/sbin/gbgo-volume usr/local/sbin/gbgo-audio-routes etc/triggerhappy/triggers.d/gbgo-keys.conf; do
+    [ -f "$R/$path" ] && [ ! -L "$R/$path" ] || return 1
+    file=$(basename "$path")
+    if [ "$file" = gbgo-audio-routes ]; then file=$file.sh; fi
+    cmp "$audio/$file" "$R/$path" || return 1
+  done
+}
+chk "오디오 한 벌" "audio_files"
 chk "modload: alsa"            "grep -q 'routes on' $R/usr/local/sbin/gbgo-modload"
 chk "LTE 모듈 순서"            "[ -x $R/usr/local/sbin/gbgo-modload ] && modload_order $R/usr/local/sbin/gbgo-modload && ( for m in msm rmtfs_mem ipa qcom_q6v5_pas; do grep -qx \"blacklist \$m\" $R/etc/modprobe.d/gbgo-staged.conf || exit 1; done )"
 chk "LTE 펌웨어"               "[ -s $R/lib/firmware/qcom/sc7180/samsung/galaxy-book-go-lte/qcmpss7180_BTU.mbn ] && [ -s $R/lib/firmware/qcom/sc7180/samsung/galaxy-book-go-lte/ipa_fws.elf ]"

@@ -38,6 +38,7 @@ tail -25 "$LOG"
 [ "$rc" = 0 ] || die "mmdebstrap 실패 (종료 코드 $rc, 로그 $LOG). 기존 rootfs 는 그대로 둠"
 if [ -n "$extra" ]; then configure_xfce "$NEW"; fi
 install_lid_policy "$NEW"
+install_audio "$NEW"
 
 # 빌드 PC 이름을 남기지 않고, 새 루트의 링크도 따라 쓰지 않는다.
 rm -f "$NEW/etc/hostname"

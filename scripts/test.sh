@@ -10,7 +10,7 @@ err=0
 fail() { echo "FAIL: $*" >&2; err=1; }
 
 # 1) 셸 스크립트 문법 (빌드 단계, 설치 파일, 보조 스크립트)
-for f in livebuild/*.sh livebuild/*.sh.example scripts/*.sh dts/*.sh kernel/*.sh livebuild/files/gbgo-* livebuild/files/audio/*.sh; do
+for f in livebuild/*.sh livebuild/*.sh.example scripts/*.sh dts/*.sh kernel/*.sh livebuild/files/gbgo-* livebuild/files/audio/*.sh livebuild/files/audio/gbgo-volume; do
   [ -f "$f" ] || continue
   case "$f" in *.service|*.timer|*.conf|*.xml) continue ;; esac
   case "$f" in */build-lib.sh) ;; *) head -1 "$f" | grep -q '^#!.*sh' || continue ;; esac
@@ -34,6 +34,13 @@ PY=$(command -v python 2>/dev/null || command -v python3 2>/dev/null)
 for f in livebuild/*.py tests/*.py analysis/*.py; do
   [ -f "$f" ] || continue
   "$PY" -c 'import ast, sys; ast.parse(open(sys.argv[1], "rb").read(), sys.argv[1])' "$f" 2>/dev/null || fail "py_compile $f"
+done
+
+audio=livebuild/files/audio
+grep -q 'name "GBGO Softvol Playback Volume"' "$audio/asound.conf" || fail "ALSA softvol"
+grep -qE '^[[:space:]]*SW_LID' "$audio/gbgo-keys.conf" && fail "triggerhappy SW_LID"
+for pair in '1 headphone' '0 speaker'; do
+  grep -Eq "^SW_HEADPHONE_INSERT[[:space:]]+${pair% *}[[:space:]]+/usr/local/sbin/gbgo-audio-routes ${pair#* }$" "$audio/gbgo-keys.conf" || fail "jack $pair"
 done
 
 # 4-b) gbgo-crd 전용 labwc 설정 정적 검사 (기본 키바인딩 자동 적재 및 원격 단축키 가로채기 방지)
