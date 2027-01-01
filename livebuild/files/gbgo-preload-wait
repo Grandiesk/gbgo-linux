@@ -1,0 +1,42 @@
+#!/bin/sh
+# crd와 desktop 공용. 캐시 준비를 확인할 수 없어도 세션은 시작한다.
+set -eu
+done_file=/run/gbgo-preload.done
+lock=/run/gbgo-preload.lock
+[ -f "$done_file" ] && exit 0
+
+limit=60
+elapsed=0
+idle=0
+reason=
+printf '%s 메모리 적재 중...' "$1"
+while [ ! -f "$done_file" ]; do
+  if [ "$elapsed" -ge "$limit" ]; then
+    reason="${limit}초 시간 초과"
+    break
+  fi
+  rc=0
+  why='preload 미실행'
+  if [ -f "$lock" ]; then
+    why='적재 중단 또는 상태 확인 실패'
+    flock -s -n -E 75 9 2>/dev/null 9<"$lock" || rc=$?
+  fi
+  # 75 는 preload 가 배타 잠금을 보유한 상태. preload 가 아직 시작 전이거나 잠금 파일을
+  # 만들고 잠그기 직전일 수 있으므로, 잠기지 않은 상태가 2초 이어질 때만 포기한다.
+  if [ "$rc" = 75 ]; then
+    idle=0
+  elif [ "$idle" -ge 2 ]; then
+    reason=$why
+    break
+  else
+    idle=$((idle + 1))
+  fi
+  printf '.'
+  sleep 1
+  elapsed=$((elapsed + 1))
+done
+if [ -f "$done_file" ]; then
+  printf ' 완료\n'
+else
+  printf ' %s. 캐시 준비를 기다리지 않고 시작합니다.\n' "$reason" >&2
+fi

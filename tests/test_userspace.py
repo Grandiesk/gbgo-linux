@@ -1,5 +1,5 @@
 """격리한 장치 파일과 모의 명령으로 사용자 공간 스크립트를 실행한다."""
-import socket, unittest
+import fcntl, socket, unittest
 from pathlib import Path
 import hostns
 from hostns import MOCK, SRC, run
@@ -23,7 +23,8 @@ class Scripts(unittest.TestCase):
         for path, sub in [('/sys/class/backlight/backlight', 'backlight'), ('/run/user', 'user'),
                           ('/sys/class/hidraw', 'hid'), ('/sys/class/remoteproc', 'rproc'), ('/dev/$(basename', '$(basename'),
                           ('/usr/local/sbin/', ''), ('/usr/local/bin/', ''),
-                          ('/usr/local/share/gbgo/fcitx5', 'fcitx5'), ('/run/gbgo-preload.done', 'done')]:
+                          ('/usr/local/share/gbgo/fcitx5', 'fcitx5'), ('/run/gbgo-preload.done', 'done'),
+                          ('/run/gbgo-preload.lock', 'lock')]:
             s = s.replace(path, f'{MOCK}/{sub}')
         f.write_text(s)
         return f
@@ -139,30 +140,61 @@ class Userspace(Scripts):
 
     def test_preload(self):
         f = self.script('preload')
-        self.mock('dd', 'echo read >> "$log"; exit 1')
+        self.mock('dd', 'flock -s -n /tmp/mock/lock true && echo unlocked >> "$log"; echo read >> "$log"; exit 1')
         self.assertEqual(run(f).returncode, 0)
         self.assertTrue((MOCK / 'done').exists())
-        self.assertTrue(self.log.exists())
+        self.assertEqual(set(self.log.read_text().splitlines()), {'read'})
+        with (MOCK / 'lock').open() as lock:
+            fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
         self.log.unlink()
         self.assertEqual(run(f).returncode, 0)
         self.assertFalse(self.log.exists())
 
-    def test_missing_preload(self):
-        self.mock('sleep', 'n=$(cat "$log.n" 2>/dev/null || echo 0); [ "$n" -lt 31 ] || exit 1\n'
-                  'echo $((n+1)) > "$log.n"')
+    def test_preload_wait(self):
+        (MOCK / 'gbgo-preload-wait').symlink_to(self.script('preload-wait'))
+        self.mock('sleep', 'n=$(cat "$log.n" 2>/dev/null || echo 0); [ "$n" -lt 61 ] || exit 1\n'
+                  'echo $((n+1)) > "$log.n"\n'
+                  'if [ "$((n+1))" = "$FINISH" ]; then touch /tmp/mock/done; fi')
         self.mock('labwc', 'printf "%s\\n" "$GBGO_DESKTOP" "$GTK_IM_MODULE" "$@" > "$log"')
         self.mock('gbgo-browser', 'echo "$3" > "$log"')
         (MOCK / 'fcitx5').mkdir()
         desk = self.script('desktop')
         self.assertEqual(run(desk, env={'WAYLAND_DISPLAY': 'wayland-0'}).returncode, 0)
         self.assertFalse(self.log.exists())
-        p = run(desk, 'two words', timeout=5)
-        self.assertEqual(p.returncode, 0, p.out)
-        self.assertEqual(self.log.read_text(), '1\nfcitx\ntwo words\n')
-        (MOCK / 'calls.n').unlink(missing_ok=True)
-        p = run(self.script('crd'), 'two words', env={'WAYLAND_DISPLAY': 'wayland-0'}, timeout=5)
-        self.assertEqual(p.returncode, 0, p.out)
-        self.assertEqual(self.log.read_text(), 'two words\n')
+        crd = self.script('crd')
+        ticks, done, lock = MOCK / 'calls.n', MOCK / 'done', MOCK / 'lock'
+        for script, env, expected in [(desk, {}, '1\nfcitx\ntwo words\n'),
+                                      (crd, {'WAYLAND_DISPLAY': 'wayland-0'}, 'two words\n')]:
+            for case, count, message in [('missing', 2, '미실행'), ('failed', 2, '중단'), ('starting', 5, ' 완료\n'),
+                                         ('late', 31, ' 완료\n'), ('boundary', 60, ' 완료\n'),
+                                         ('timeout', 60, '시간 초과'), ('ready', 0, '')]:
+                with self.subTest(script=script.name, case=case):
+                    for path in (ticks, done, lock, self.log):
+                        path.unlink(missing_ok=True)
+                    if case == 'ready':
+                        done.touch()
+                    if case in ('failed', 'starting'):
+                        lock.touch()
+                    if case == 'starting':
+                        # 잠금 파일은 만들었지만 아직 잠그기 전에 한 번 확인한 경우
+                        self.mock('flock', 'if [ -e "$log.f" ]; then exit 75; fi; : > "$log.f"')
+                    finish = str(count) if case in ('late', 'boundary', 'starting') else ''
+                    if case in ('late', 'boundary', 'timeout'):
+                        with lock.open('w') as held:
+                            fcntl.flock(held, fcntl.LOCK_EX)
+                            p = run(script, 'two words', env={**env, 'FINISH': finish}, timeout=5)
+                    else:
+                        p = run(script, 'two words', env={**env, 'FINISH': finish}, timeout=5)
+                    for name in ('flock', 'calls.f'):
+                        (MOCK / name).unlink(missing_ok=True)
+                    self.assertEqual(p.returncode, 0, p.out)
+                    self.assertEqual(self.log.read_text(), expected)
+                    self.assertEqual(int(ticks.read_text()) if ticks.exists() else 0, count)
+                    if case == 'ready':
+                        self.assertEqual(p.out, '')
+                    else:
+                        self.assertIn(message, p.out)
+                        self.assertEqual(p.out.count('\n'), 1)
 
 
 # 지어낸 값이다. 어떤 경우에도 상태 도구의 출력에 나오면 안 된다.

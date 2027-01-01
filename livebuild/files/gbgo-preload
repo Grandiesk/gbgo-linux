@@ -3,6 +3,12 @@
 set -eu
 [ -f /run/gbgo-preload.done ] && exit 0
 
+# 시작 여부는 파일로, 실행 여부는 프로세스 종료 시 풀리는 잠금으로 구분한다.
+exec 9>/run/gbgo-preload.lock
+flock -x 9
+chmod 644 /run/gbgo-preload.lock
+[ -f /run/gbgo-preload.done ] && exit 0
+
 for f in \
   /usr/bin/labwc \
   /usr/bin/waybar \

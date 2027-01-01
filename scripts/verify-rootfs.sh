@@ -46,6 +46,7 @@ chk "venus 비디오디코더 개방"   "! grep -q 'blacklist venus_core' $R/etc
 chk "zram 압축 스왑 설정"       "[ -f $R/etc/systemd/zram-generator.conf ] && grep -q 'zstd' $R/etc/systemd/zram-generator.conf"
 chk "Wayland/X11 키보드 규칙"   "[ -f $R/etc/udev/rules.d/61-gbgo-keyboard.rules ] && [ -f $R/etc/X11/xorg.conf.d/52-keyboard.conf ]"
 chk "CRD 전용 설정" "cmp /opt/gbgo-remote/livebuild/files/gbgo-crd-labwc.xml $R/usr/local/share/gbgo/labwc-crd.xml && [ -x $R/usr/bin/python3 ]"
+chk "preload 대기 한 벌" "( F=/opt/gbgo-remote/livebuild/files L=$R/usr/local; [ -x $R/usr/bin/flock ] && [ -x \$L/sbin/gbgo-preload ] && cmp \$F/gbgo-preload \$L/sbin/gbgo-preload && cmp \$F/gbgo-preload-wait \$L/bin/gbgo-preload-wait && cmp \$F/gbgo-crd \$L/bin/crd && cmp \$F/gbgo-desktop \$L/bin/desktop && enabled $R gbgo-preload )"
 chk "CRD·데스크톱·한글·절전"   "[ -x $R/usr/local/bin/crd ] && [ -x $R/usr/local/bin/desktop ] && [ -x $R/usr/local/bin/gbgo-browser ] && [ -x $R/usr/local/sbin/gbgo-lid ] && [ -f $R/etc/xdg/waybar/config.jsonc ] && [ -f $R/usr/local/share/gbgo/wallpaper.png ] && [ -x $R/usr/bin/fcitx5 ]"
 chk "halt -> poweroff"         "[ \"\$(readlink $R/etc/systemd/system/halt.target)\" = /lib/systemd/system/poweroff.target ]"
 chk "triggerhappy root·키설정" "grep -q 'user root' $R/etc/systemd/system/triggerhappy.service.d/gbgo.conf && grep -q KEY_VOLUMEDOWN $R/etc/triggerhappy/triggers.d/gbgo-keys.conf"

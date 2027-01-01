@@ -641,10 +641,11 @@ rm -rf "$d"; mkdir "$d"; echo new > "$d/SHA256SUMS"
 
 class Crd(Base):
     def test_session_args(self):
-        # Replace only the two absolute host paths in the isolated source copy.
         crd = LB / 'files/gbgo-crd'
         browser = MOCK / 'gbgo-browser'
-        crd.write_text(crd.read_text().replace('/run/gbgo-preload.done', str(crd))
+        wait = LB / 'files/gbgo-preload-wait'
+        wait.write_text(wait.read_text().replace('/run/gbgo-preload.done', str(crd)))
+        crd.write_text(crd.read_text().replace('/usr/local/bin/gbgo-preload-wait', str(wait))
                        .replace('/usr/local/bin/gbgo-browser', str(browser)))
         for exe in (browser, MOCK / 'labwc'):
             write_exe(exe, r"""#!/bin/sh
@@ -683,6 +684,32 @@ class Verify(Base):
                 path.unlink()
                 self.assertEqual(p.returncode, 1, p.out)
                 self.assertIn('FAIL SSH 호스트 키', p.out)
+
+    def test_preload_set(self):
+        """대기 도구만 새것이면 잠금 파일이 없어 적재 중에도 기다리지 않는다. 한 벌인지 본다."""
+        make_rootfs()
+        unit = 'etc/systemd/system/gbgo-preload.service'
+        wants = R / 'etc/systemd/system/multi-user.target.wants'
+        wants.mkdir(parents=True)
+        (R / unit).write_text('[Service]\n')
+        (wants / 'gbgo-preload.service').symlink_to(f'/{unit}')
+        (R / 'usr/bin').mkdir()
+        write_exe(R / 'usr/bin/flock', '')
+        files = {'sbin/gbgo-preload': 'preload', 'bin/gbgo-preload-wait': 'preload-wait', 'bin/crd': 'crd', 'bin/desktop': 'desktop'}
+        for dst, src in files.items():
+            (R / 'usr/local' / dst).parent.mkdir(parents=True, exist_ok=True)
+            write_exe(R / 'usr/local' / dst, (LB / f'files/gbgo-{src}').read_text())
+        verify = keep_checks('preload 대기')
+        self.assertOk(run(verify))
+        for dst in files:
+            with self.subTest(old=dst):
+                f = R / 'usr/local' / dst
+                text = f.read_text()
+                f.write_text(text + '# old\n')
+                self.assertFails(run(verify))
+                f.write_text(text)
+        (wants / 'gbgo-preload.service').unlink()
+        self.assertFails(run(verify))
 
     def test_lte_firmware(self):
         make_rootfs()

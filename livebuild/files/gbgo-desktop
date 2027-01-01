@@ -7,20 +7,8 @@ if [ -n "${WAYLAND_DISPLAY:-}" ]; then
   exit 0
 fi
 
-if [ ! -f /run/gbgo-preload.done ]; then
-  printf '데스크톱 메모리 적재 중...'
-  remaining=30
-  while [ ! -f /run/gbgo-preload.done ]; do
-    if [ "$remaining" -eq 0 ]; then
-      printf ' 캐시 준비를 기다리지 않고 시작합니다.\n' >&2
-      break
-    fi
-    remaining=$((remaining - 1))
-    printf '.'
-    sleep 1
-  done
-  if [ -f /run/gbgo-preload.done ]; then printf ' 완료\n'; fi
-fi
+sh /usr/local/bin/gbgo-preload-wait '데스크톱' ||
+  echo '캐시 준비 상태를 확인하지 못해 바로 시작합니다.' >&2
 
 # 최초 실행 시 한글(fcitx5-hangul) 기본 프로필 자동 배치
 FC_DIR="$HOME/.config/fcitx5"

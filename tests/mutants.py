@@ -84,6 +84,10 @@ MUTANTS = [
     ('모듈 순서 검사에서 주석을 호출로 인정', 'scripts/verify-rootfs.sh', 's/^[[:space:]]*#.*//; ', 's/^[[:space:]]*# //; ', 'build', "test_modload_order"),
     ('모듈 이름이 있기만 하면 통과', 'scripts/verify-rootfs.sh', '[ "$mo" = "msm rmtfs_mem ipa qcom_q6v5_pas " ]', 'case "$mo" in *ipa*) ;; *) return 1 ;; esac', 'build', 'test_modload_order'),
     ('마스크된 서비스를 활성으로 인정', 'scripts/verify-rootfs.sh', ' && [ "$(readlink "$en_r/etc/systemd/system/$en_s.service")" != /dev/null ]', '', 'build', 'test_lte_services'),
+    ('preload 대기 상한 30초로 회귀', LB + 'files/gbgo-preload-wait', 'limit=60', 'limit=30', 'userspace', 'test_preload_wait'),
+    ('preload 중단 뒤에도 대기', LB + 'files/gbgo-preload-wait', 'if [ "$rc" = 75 ]; then', 'if [ -f "$lock" ]; then', 'userspace', 'test_preload_wait'),
+    ('잠그기 직전을 중단으로 판단', LB + 'files/gbgo-preload-wait', '[ "$idle" -ge 2 ]', '{ [ -f "$lock" ] || [ "$idle" -ge 2 ]; }', 'userspace', 'test_preload_wait'),
+    ('옛 preload 와 새 대기 도구를 통과시킴', 'scripts/verify-rootfs.sh', ' && cmp \\$F/gbgo-preload \\$L/sbin/gbgo-preload', '', 'build', 'test_preload_set'),
     # 드라이버와 전원 기록
     ('IRQ 복구 작업이 한 번만 실행됨', S2, 'if (!ok || !chip->irq_requested)\n\t\ts2mm005_schedule(chip);\n}', 'if (!chip->irq_requested || (ok && false))\n\t\ts2mm005_schedule(chip);\n}', 'drivers', 's2mm005_test wake'),
     ('첫 a3 응답을 연결로 채택', S2, 's[0] == 0xa3 || s[0] == 0', 's[0] == 0', 'drivers', 's2mm005_test wake'),
