@@ -32,8 +32,13 @@ if [ -n "${GBGO_SNAPSHOT:-}" ]; then VALID=false; fi
 echo "deb $MIRROR trixie-backports main contrib non-free non-free-firmware" > "$R/etc/apt/sources.list.d/trixie-backports.list"
 rm -f "$R/etc/initramfs-tools/hooks/gbgo-fw"
 chr apt-get -o "Acquire::Check-Valid-Until=$VALID" update -qq
-# 버전 고정 도구. 다시 실행할 때는 이전 고정이 설치를 막으므로 먼저 푼다.
-install -m 755 /opt/gbgo-remote/livebuild/files/gbgo-kernel-hold "$R/usr/local/sbin/gbgo-kernel-hold"
+# 커널 설치도 update-initramfs를 부른다. 기존 훅 링크를 따라 쓰지 않고 래퍼로 교체한다.
+LB=/opt/gbgo-remote/livebuild
+install -DT -m 644 "$LB/pe-strip-sig.py" "$R/usr/local/sbin/gbgo-pe-strip"
+install -DT -m 755 "$LB/files/gbgo-sync-esp.example" "$R/usr/local/sbin/gbgo-sync-esp"
+install -DT -m 755 "$LB/files/gbgo-esp-hook" "$R/etc/initramfs/post-update.d/99-gbgo-esp"
+install -DT -m 755 "$LB/files/gbgo-kernel-hold" "$R/usr/local/sbin/gbgo-kernel-hold"
+# 다시 실행할 때는 이전 고정이 설치를 막으므로 먼저 푼다.
 chr /usr/local/sbin/gbgo-kernel-hold unhold
 chr apt-get install -y -qq -t trixie-backports --no-install-recommends linux-image-arm64 linux-headers-arm64 >/dev/null
 chr apt-get clean

@@ -2,7 +2,9 @@
 
 내장 ESP에는 Linux 커널과 initrd를 한 벌만 둔다. 교체와 복구는 Windows에서 하고, 교체 전 상태는 Windows 드라이브(`C:\Example\gbgo-tools\esp-backup`)에 백업한다. Linux 쪽 도구는 ESP를 읽기만 한다.
 
-모든 절차는 임시 폴더와 모의 명령으로만 시험했다. 실기에서 한 번도 실행하지 않았다.
+실기에서 커널 관련 패키지 12개를 고정하고 기존 ESP 쓰기 도구를 읽기 전용 버전으로 교체했다. 현재 `gbgo-sync-esp --check`는 ESP와 USB 루트의 initrd 차이로 `UPDATE NEEDED`를 표시한다. 다음 교체 때 진단용 `gbgo-crumb`을 포함할지는 소유자가 결정한다. 새 ESP 배치의 교체·복구 절차는 모의 시험만 마쳤다.
+
+[커널 설치 예제](../livebuild/27-bpo-kernel.sh.example)는 커널 설치 전에 `/etc/initramfs/post-update.d/99-gbgo-esp`에 [실행 래퍼](../livebuild/files/gbgo-esp-hook)를 설치한다. `update-initramfs`는 버전과 initrd 경로만 전달하므로 도구를 직접 가리키는 심볼릭 링크는 사용법 오류로 패키지 설치를 막을 수 있다. 래퍼는 `--hook`을 앞에 붙여 확인 실패도 기록만 하고 설치를 계속한다. 기존 루트를 재사용하는 부분 빌드는 이 설치 단계를 건너뛰므로 훅과 도구를 미리 준비해야 한다.
 
 ## 알아 둘 점
 

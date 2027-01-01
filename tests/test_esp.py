@@ -84,6 +84,9 @@ class Esp(unittest.TestCase):
 
     # --- 훅 ---
     def test_hook_reports_and_succeeds(self):
+        p = self.sync('--hook')
+        self.assertEqual(p.returncode, 0)
+        self.assertIn('up to date', p.out)
         p = self.sync('--hook', KV1)
         self.assertEqual(p.returncode, 0)
         self.assertIn('up to date', p.out)

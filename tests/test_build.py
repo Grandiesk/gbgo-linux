@@ -90,13 +90,13 @@ class Kernel(Base):
         # 네임스페이스에서는 proc/sysfs/dev 를 걸 수 없어 같은 자리에 빈 tmpfs 를 건다.
         write_exe(MOCK / 'mount', '#!/bin/sh\nfor a; do t=$a; done\nmkdir -p "$t"\nexec /usr/bin/mount -t tmpfs x "$t"\n')
 
-    def chroot(self, initramfs='exit 0', hold_fails='-'):
+    def chroot(self, initramfs='exit 0', hold_fails='-', apt='exit 0'):
         write_exe(MOCK / 'chroot', f'''#!/bin/sh
 r=$1; shift 3
 while case "$1" in *=*) true;; *) false;; esac; do shift; done
 c=$1; shift
 case "$c" in
-  apt-get) exit 0 ;;
+  apt-get) {apt} ;;
   update-initramfs) {initramfs} ;;
   lsinitramfs) exec /tmp/mock/lsinitramfs "$r$1" ;;
   /usr/local/sbin/gbgo-kernel-hold) echo "$1" >> /tmp/hold.log; [ "$1" != "{hold_fails}" ] ;;
@@ -118,6 +118,52 @@ esac
         self.assertEqual(Path('/tmp/hold.log').read_text().split(), ['unhold', 'hold'])
         self.chroot(hold_fails='hold')
         self.assertFails(run(LB / '27-bpo-kernel.sh'))
+
+    def test_esp_hook(self):
+        hook = R / 'etc/initramfs/post-update.d/99-gbgo-esp'
+        sbin = R / 'usr/local/sbin'
+        sync = sbin / 'gbgo-sync-esp'
+        hook.parent.mkdir(parents=True)
+        write_exe(sync, '#!/bin/sh\nexit 2\n')
+        hook.symlink_to(sync)
+        # 커널 패키지를 설치하는 순간에 이미 래퍼와 도구가 있어야 한다.
+        self.chroot(apt=f'''case " $* " in *" install "*)
+    [ ! -L {hook} ] && cmp {LB}/files/gbgo-esp-hook {hook} && cmp {LB}/files/gbgo-sync-esp.example {sync} &&
+      cmp {LB}/pe-strip-sig.py {sbin}/gbgo-pe-strip || exit 1 ;; esac; exit 0''')
+        self.assertOk(run(LB / '27-bpo-kernel.sh'))
+        self.assertFalse(hook.is_symlink())
+        self.assertEqual(hook.stat().st_mode & 0o777, 0o755)
+        self.assertEqual(sync.read_bytes(), (LB / 'files/gbgo-sync-esp.example').read_bytes())
+
+        # 빈 루트에서 이번에 설치한 파일 검사만 실행한다.
+        verify = SRC / 'scripts/verify-rootfs.sh'
+        checks = ('ESP 알림 훅', 'ESP 읽기 전용 도구', '커널 고정 도구')
+        lines = verify.read_text().splitlines()
+        verify.write_text('\n'.join(l for l in lines if not l.startswith('chk "') or
+                                   any(name in l for name in checks)) + '\n')
+        self.assertOk(run(verify))
+        for path in (hook, sync, sbin / 'gbgo-kernel-hold'):
+            path.chmod(0o644)
+            self.assertFails(run(verify))
+            path.chmod(0o755)
+        original = hook.read_text()
+        hook.write_text(original.replace(' --hook', ''))
+        self.assertFails(run(verify))
+        hook.unlink()
+        # 같은 내용과 실행 권한을 가진 파일을 가리켜도 링크는 거부한다.
+        copy = MOCK / 'hook'
+        write_exe(copy, original)
+        hook.symlink_to(copy)
+        self.assertFails(run(verify))
+
+        # 호스트 도구를 호출하지 않고 래퍼가 보낸 인자 경계를 확인한다.
+        spy = MOCK / 'sync'
+        write_exe(spy, '#!/bin/sh\nprintf "%s\\n" "$@"\n')
+        copy.write_text(original.replace('/usr/local/sbin/gbgo-sync-esp', str(spy)))
+        for args in ([], [KV1, '/boot/initrd with spaces']):
+            p = run(copy, *args)
+            self.assertOk(p)
+            self.assertEqual(p.out.splitlines(), ['--hook', *args])
 
     def test_initramfs_failure(self):
         self.chroot('echo "E: mkinitramfs failure"; exit 1')

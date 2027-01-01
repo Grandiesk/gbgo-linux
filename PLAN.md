@@ -61,7 +61,7 @@ LightDM으로 로그인해 Xfce를 사용하는 경량 데스크톱을 제공한
 이 작업은 리눅스 커널에 제출하지 않고 이 저장소에서만 유지한다. 가져다 쓰기 전에 아래 문제를 먼저 확인하기 바란다. 아직 고치지 않은 것들이다.
 
 - **커널 보안 업데이트**: 커널과 헤더 버전을 고정하므로 보안 업데이트가 자동으로 들어오지 않는다. 새 커널은 [직접 갱신](docs/kernel-update.md#갱신)해야 한다.
-- **노트북 구버전 `gbgo-sync-esp`와 `gbgo-kernel-hold` 미설치**: 실기에 남아 있는 `/usr/local/sbin/gbgo-sync-esp`(initramfs 훅 연계)는 2026-12-12 구버전으로, 커널 갱신이나 `update-initramfs` 때 ESP의 `vmlinuz`·`initrd.img`를 직접 덮어쓰며 공간이 부족하면 기존 파일을 먼저 지워 도중 전원이 끊기면 부팅되지 않을 수 있다. `gbgo-kernel-hold`도 설치돼 있지 않고 `apt-mark showhold`가 비어 있다. 저장소의 읽기 전용 알림 버전(`livebuild/files/gbgo-sync-esp.example`)으로 교체하고 `gbgo-kernel-hold`를 설치·적용할 예정이다.
+- **실기 initrd 차이** — 커널 관련 패키지 12개를 고정하고 ESP에 직접 쓰던 도구를 읽기 전용 `gbgo-sync-esp`와 [알림 훅](livebuild/files/gbgo-esp-hook)으로 교체했다. 현재 ESP와 USB 루트의 initrd가 달라 `--check`가 `UPDATE NEEDED`를 표시한다. 다음 교체 전에 진단용 `gbgo-crumb`을 initrd에 포함할지 소유자가 결정한다.
 - **Linux 기본 부팅**: ESP에 커널을 한 벌만 두는 방식은 Windows가 기본이고 Linux를 1회 부팅으로 시작한다는 전제에 기댄다. Linux를 기본 부팅으로 바꾸면 이 방식을 다시 검토해야 한다.
 - **펌웨어 부팅 순서**: Linux 항목을 처음 만들 때(`bcdedit /copy`) 펌웨어 부팅 순서가 바뀌지 않는지 확인하지 않았다. 실기에서 [전후를 비교](docs/kernel-update.md#실기에서-먼저-확인할-것)해야 한다.
 - **ESP 교체 중 전원 차단**: 스크립트가 끊긴 지점마다 복구되는 것은 시험했지만, 실제 FAT에서 전원이 끊겨 파일시스템 자체가 손상되는 경우는 확인하지 않았다.

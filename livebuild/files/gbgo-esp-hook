@@ -1,0 +1,3 @@
+#!/bin/sh
+# update-initramfs가 넘긴 버전과 initrd 경로를 전달한다. 인자가 없으면 최신 커널을 확인한다.
+exec /usr/local/sbin/gbgo-sync-esp --hook "$@"

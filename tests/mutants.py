@@ -30,6 +30,8 @@ MUTANTS = [
     ('백업 없이 교체', SETUP, "{ New-Backup $entry 'recovery' }", '{ }', 'setup-stop-one', '에서 복구'),
     ('교체 중 1회 부팅을 남겨 둠', SETUP, '            Clear-BootOnce\n', '', 'setup-stop-one', 'GRUB 메뉴'),
     ('복구 때 부팅 경로를 되돌리지 않음', RESTORE, 'if ($path) { Set-BootPath $path }', 'if ($path) { }', 'setup-restore-one-end', '부팅 경로가 다름'),
+    ('ESP 훅의 --hook 인자 누락', LB + 'files/gbgo-esp-hook', ' --hook "$@"', ' "$@"', 'build', 'test_esp_hook'),
+    ('ESP 훅 심볼릭 링크 허용', 'scripts/verify-rootfs.sh', '[ ! -L $H ] && ', '', 'build', 'test_esp_hook'),
     ('훅 실패가 apt 로 전달됨', SYNC, '    rc=0\n', '', 'esp', 'test_problems_fail_directly_but_not_in_hook'),
     ('autoremove 보호 생략', HOLD, '\n  hold) apt-mark manual $pkgs >/dev/null; ', '\n  hold) ', 'build', 'test_hold'),
     # ESP 확인

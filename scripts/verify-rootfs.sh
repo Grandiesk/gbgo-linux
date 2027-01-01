@@ -30,7 +30,13 @@ chk "DTB IPA 1 MiB·충전기"     "fdtget -t x $O/dtb/lte-full.dtb /reserved-me
 chk "bq25710·ps8743 DKMS"     "ls $R/lib/modules/*/updates/dkms/bq25710_charger.ko* && ls $R/lib/modules/*/updates/dkms/ps8743_mux.ko*"
 chk "충전 상한 85%"            "grep -q charge_limit=85 $R/etc/modprobe.d/bq25710.conf"
 chk "gbgo-powerlog 타이머"     "[ -L $R/etc/systemd/system/timers.target.wants/gbgo-powerlog.timer ]"
-chk "커널헤더·ESP 갱신 알림"  "grep -A2 '^Package: linux-headers-arm64$' $R/var/lib/dpkg/status | grep -Eq '(install|hold) ok installed' && [ -x $R/usr/local/sbin/gbgo-sync-esp ] && [ -x $R/etc/initramfs/post-update.d/99-gbgo-esp ]"
+LB=/opt/gbgo-remote/livebuild
+H=$R/etc/initramfs/post-update.d/99-gbgo-esp
+S=$R/usr/local/sbin
+chk "커널 헤더" "grep -A2 '^Package: linux-headers-arm64$' $R/var/lib/dpkg/status | grep -Eq '(install|hold) ok installed'"
+chk "ESP 알림 훅" "[ -f $H ] && [ ! -L $H ] && [ -x $H ] && cmp $LB/files/gbgo-esp-hook $H"
+chk "ESP 읽기 전용 도구" "[ -x $S/gbgo-sync-esp ] && cmp $LB/files/gbgo-sync-esp.example $S/gbgo-sync-esp && cmp $LB/pe-strip-sig.py $S/gbgo-pe-strip"
+chk "커널 고정 도구" "[ -x $S/gbgo-kernel-hold ] && cmp $LB/files/gbgo-kernel-hold $S/gbgo-kernel-hold"
 chk "커널 버전 고정"            "( for p in linux-image-arm64 linux-headers-arm64; do grep -A2 \"^Package: \$p\$\" $R/var/lib/dpkg/status | grep -q 'hold ok installed' || exit 1; done )"
 chk "내장ESP 패키지 해시"        "[ -s $O/loader-id ] && cd $O/.. && sha256sum -c --quiet SHA256SUMS"
 
