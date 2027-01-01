@@ -65,6 +65,7 @@ struct ps8743 {
 
 	enum typec_orientation orientation;
 	unsigned long mode;
+	u16 svid;		/* alternate mode that @mode belongs to, 0 if none */
 	u8 cur_reg_mode;
 	u8 rev1;
 	u8 rev2;
@@ -116,18 +117,20 @@ static u8 ps8743_calc_mode(struct ps8743 *ps)
 	if (ps->orientation == TYPEC_ORIENTATION_NONE)
 		return default_usb3 ? PS8743_MODE_USB3_NORMAL : PS8743_MODE_SAFE;
 
-	switch (ps->mode) {
-	case TYPEC_DP_STATE_C:
-	case TYPEC_DP_STATE_E:
-		return flip ? PS8743_MODE_DP4_FLIP : PS8743_MODE_DP4_NORMAL;
-	case TYPEC_DP_STATE_D:
-		return flip ? PS8743_MODE_DP2_USB3_FLIP : PS8743_MODE_DP2_USB3_NORMAL;
-	case TYPEC_STATE_SAFE:
+	if (ps->mode == TYPEC_STATE_SAFE)
 		return PS8743_MODE_SAFE;
-	case TYPEC_STATE_USB:
-	default:
-		return flip ? PS8743_MODE_USB3_FLIP : PS8743_MODE_USB3_NORMAL;
+
+	/* USB4 and accessory modes have the same numbers as DP states C, D and E. */
+	if (ps->svid == USB_TYPEC_DP_SID) {
+		switch (ps->mode) {
+		case TYPEC_DP_STATE_C:
+		case TYPEC_DP_STATE_E:
+			return flip ? PS8743_MODE_DP4_FLIP : PS8743_MODE_DP4_NORMAL;
+		case TYPEC_DP_STATE_D:
+			return flip ? PS8743_MODE_DP2_USB3_FLIP : PS8743_MODE_DP2_USB3_NORMAL;
+		}
 	}
+	return flip ? PS8743_MODE_USB3_FLIP : PS8743_MODE_USB3_NORMAL;
 }
 
 static int ps8743_apply_locked(struct ps8743 *ps)
@@ -179,6 +182,7 @@ static int ps8743_mux_set(struct typec_mux_dev *mux,
 
 	mutex_lock(&ps->lock);
 	ps->mode = state->mode;
+	ps->svid = state->alt ? state->alt->svid : 0;
 	ret = ps8743_apply_locked(ps);
 	mutex_unlock(&ps->lock);
 	return ret;

@@ -67,6 +67,7 @@ static void klog(const char *fmt, ...)
 #define dev_info(d, ...) ((void)(d), klog(__VA_ARGS__))
 #define dev_warn dev_info
 #define dev_err dev_info
+#define dev_dbg dev_info
 #define dev_err_probe(d, e, ...) (dev_info(d, __VA_ARGS__), (e))
 
 static void *devm_kzalloc(struct device *d, size_t n, int gfp)
@@ -111,11 +112,15 @@ struct i2c_client { struct device dev; struct i2c_adapter *adapter; u16 addr; in
 struct i2c_msg { u16 addr, flags, len; u8 *buf; };
 struct i2c_device_id { const char *name; };
 struct of_device_id { const char *compatible; };
+struct dev_pm_ops { int (*suspend)(struct device *), (*resume)(struct device *); };
+#define DEFINE_SIMPLE_DEV_PM_OPS(n, s, r) const struct dev_pm_ops n = { s, r }
+#define pm_sleep_ptr(p) (p)
 struct i2c_driver {
 	struct {
 		const char *name;
 		const struct of_device_id *of_match_table;
 		const struct attribute_group **dev_groups;
+		const struct dev_pm_ops *pm;
 	} driver;
 	int (*probe)(struct i2c_client *);
 	void (*remove)(struct i2c_client *);
@@ -126,6 +131,7 @@ struct i2c_driver {
 #define I2C_M_RD 1
 #define I2C_FUNC_I2C 1
 #define I2C_FUNC_SMBUS_WORD_DATA 2
+#define I2C_FUNC_SMBUS_BYTE_DATA 4
 #define i2c_check_functionality(a, f) ((void)(a), (void)(f), true)
 #define i2c_set_clientdata(c, d) ((c)->dev.drvdata = (d))
 #define i2c_get_clientdata(c) ((c)->dev.drvdata)

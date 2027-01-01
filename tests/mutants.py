@@ -11,6 +11,7 @@ TREE = Path(__file__).resolve().parent.parent
 LB = 'livebuild/'
 SETUP, COMMON, RESTORE = (LB + f'{n}.ps1.example' for n in ('setup-onetime-boot', 'esp-common', 'restore-esp-backup'))
 GRUB, SYNC, HOLD = LB + 'files/grub-pair.cfg', LB + 'files/gbgo-sync-esp.example', LB + 'files/gbgo-kernel-hold'
+PS = 'drivers/ps8743/ps8743_mux.c'
 BQ, S2, PLOG = 'drivers/bq25710/bq25710_charger.c', 'drivers/s2mm005/s2mm005_pd.c', LB + 'files/gbgo-powerlog'
 
 # 이름, 파일, 원래 코드, 결함, 시험 묶음, 출력에 있어야 할 말(다른 이유로 실패한 것을 걸러낸다)
@@ -75,6 +76,15 @@ MUTANTS = [
     ('remove 에서 작업 취소 생략', S2, '	cancel_delayed_work_sync(&chip->work);\n', '', 'drivers', 's2mm005_test poll'),
     ('Type-C 해제 뒤 작업 취소', S2, '	cancel_delayed_work_sync(&chip->work);\n	mutex_lock(&chip->lock);\n	if (chip->partner) {\n		typec_unregister_partner(chip->partner);\n		chip->partner = NULL;\n	}\n	mutex_unlock(&chip->lock);\n\n	typec_unregister_port(chip->port);\n	typec_mux_put(chip->mux);\n	typec_switch_put(chip->sw);', '	mutex_lock(&chip->lock);\n	if (chip->partner) {\n		typec_unregister_partner(chip->partner);\n		chip->partner = NULL;\n	}\n	mutex_unlock(&chip->lock);\n\n	typec_unregister_port(chip->port);\n	typec_mux_put(chip->mux);\n	typec_switch_put(chip->sw);\n	cancel_delayed_work_sync(&chip->work);', 'drivers', 's2mm005_test poll'),
     ('use_irq 변경 시 인터럽트 해제 건너뜀', S2, '	s2mm005_lpm_wake(chip);\n	s2mm005_write_u8(chip, S2MM005_REG_CMD, 0x01);\n', '	if (use_irq) {\n		s2mm005_lpm_wake(chip);\n		s2mm005_write_u8(chip, S2MM005_REG_CMD, 0x01);\n	}\n', 'drivers', 's2mm005_test irq-param-off'),
+    ('액세서리·USB4 를 DP 로 취급', PS, 'if (ps->svid == USB_TYPEC_DP_SID) {', 'if (1) {', 'drivers', 'ps8743_test modes'),
+    ('DP 2레인을 4레인으로 설정', PS, 'return flip ? PS8743_MODE_DP2_USB3_FLIP : PS8743_MODE_DP2_USB3_NORMAL;', 'return flip ? PS8743_MODE_DP4_FLIP : PS8743_MODE_DP4_NORMAL;', 'drivers', 'ps8743_test modes'),
+    ('뒤집힌 방향 무시', PS, 'ps->orientation == TYPEC_ORIENTATION_REVERSE', 'false', 'drivers', 'ps8743_test modes'),
+    ('먹스 쓰기 실패 무시', PS, '	ret = ps8743_write(ps, PS8743_REG_MODE, target);\n	if (ret)\n		return ret;\n', '	ps8743_write(ps, PS8743_REG_MODE, target);\n', 'drivers', 'ps8743_test set-error'),
+    ('먹스 등록 실패 뒤 스위치를 남김', PS, '		typec_switch_unregister(ps->sw);\n		return', '		return', 'drivers', 'ps8743_test mux-error'),
+    ('remove 에서 스위치를 남김', PS, '	typec_mux_unregister(ps->mux);\n	typec_switch_unregister(ps->sw);\n', '	typec_mux_unregister(ps->mux);\n', 'drivers', 'ps8743_test modes'),
+    ('다른 칩에 기록', PS, 'if (id1 != PS8743_CHIP_ID1_VAL || id2 != PS8743_CHIP_ID2_VAL)', 'if (0)', 'drivers', 'ps8743_test other-chip'),
+    ('전원 켠 뒤 기다리지 않음', PS, '	if (ps->enable_gpio)\n		msleep(250);\n', '', 'drivers', 'ps8743_test mux-error'),
+    ('깨어난 뒤 먹스를 복구하지 않음', PS, '		msleep(250);\n	}\n	mutex_lock(&ps->lock);\n	ret = ps8743_apply_locked(ps);', '		msleep(250);\n	}\n	mutex_lock(&ps->lock);\n	ret = 0;', 'drivers', 'ps8743_test resume'),
     ('못 읽은 전력값을 0 으로 기록', PLOG, "''|*[!0-9]*) ;;", "''|*[!0-9]*) echo 0 ;;", 'drivers', 'test_unreadable_is_not_zero'),
     ('못 읽은 값으로 산술 오류', PLOG, '''"$(d "$(g $C/current_now)" 1000)"''', '''"$(( $(g $C/current_now) / 1000 ))"''', 'drivers', 'test_missing_charger_keeps_row'),
     # Flush 는 호출 여부만 본다

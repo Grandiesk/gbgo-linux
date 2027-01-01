@@ -50,6 +50,13 @@ class Drivers(unittest.TestCase):
                 out = self.run_case(exe, 's2mm005_test', c)
                 self.assertIn(f'ro={ro})', out)
 
+    def test_ps8743(self):
+        exe = build('ps8743_test', 'ps8743/ps8743_mux.c')
+        for c in ('modes', 'unknown-orientation', 'read-only', 'set-error', 'resume',
+                  'gpio-error', 'no-answer', 'other-chip', 'init-error', 'switch-error', 'mux-error'):
+            with self.subTest(f'ps8743_test {c}'):
+                self.run_case(exe, 'ps8743_test', c)
+
 
 class Powerlog(unittest.TestCase):
     BAT = {'capacity': 80, 'status': 'Discharging', 'current_now': -1234000, 'voltage_now': 7700000, 'temp': 251}
