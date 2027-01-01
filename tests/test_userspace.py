@@ -1282,6 +1282,72 @@ class LteStatus(Scripts):
             self.assertNotIn(s, p.out)
         self.assertNotRegex(p.out, r'[0-9]{5}')
 
+    def test_saved_rotation_lock(self):
+        import os
+        self.mock('id', 'echo 0')
+        self.assertEqual(self.status('--save').returncode, 0)
+        self.hist_dir.chmod(0o755)
+        rot = self.hist_file.with_suffix('.tsv.1')
+        fd = os.open(self.hist_dir, os.O_RDONLY)
+        try:
+            # 첫 rename 뒤에는 회전본과 현재 파일에 같은 행이 남아 있다.
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            rot.write_bytes(self.hist_file.read_bytes())
+            rot.chmod(0o600)
+            p = self.status('--saved')
+            msg = '저장 이력: 확정할 수 없음 (잠금 실패)'
+            self.assertEqual((p.returncode, p.out.strip()), (1, msg))
+            self.assertNotIn('[이력]', self.check(0, msg).out)
+            # 일반 사용자는 0755 디렉터리여도 잠금을 잡지 않고 즉시 권한 없음으로 끝낸다.
+            self.mock('id', 'echo 1000')
+            p_user = self.status('--saved')
+            self.assertEqual((p_user.returncode, p_user.out.strip()),
+                             (1, '저장 이력: 확정할 수 없음 (읽기 권한 없음)'))
+            self.mock('id', 'echo 0')
+            self.hist_file.write_bytes(self.hist_file.read_bytes().splitlines(True)[0])
+            fcntl.flock(fd, fcntl.LOCK_SH)
+            p = self.status('--saved')
+            self.assertEqual(p.returncode, 0)
+            self.assertEqual(p.out.splitlines()[0], '저장 이력: 1부팅')
+        finally:
+            os.close(fd)
+
+    def test_save_and_saved_wait_for_lock(self):
+        import os
+        import threading
+        self.mock('id', 'echo 0')
+        self.assertEqual(self.status('--save').returncode, 0)
+        # 조회(공유)가 끝나면 저장이, 저장(배타)이 끝나면 조회가 이어서 성공한다.
+        for held, arg in ((fcntl.LOCK_SH, '--save'), (fcntl.LOCK_EX, '--saved')):
+            with self.subTest(arg):
+                fd = os.open(self.hist_dir, os.O_RDONLY)
+                fcntl.flock(fd, held)
+                timer = threading.Timer(1, fcntl.flock, (fd, fcntl.LOCK_UN))
+                timer.start()
+                try:
+                    p = self.status(arg)
+                    self.assertEqual(p.returncode, 0, p.out)
+                    if arg == '--saved':
+                        self.assertEqual(p.out.splitlines()[0], '저장 이력: 1부팅')
+                    else:
+                        self.assertEqual(p.out, '')
+                finally:
+                    timer.join()
+                    os.close(fd)
+
+    def test_saved_rotation_partial_failure(self):
+        self.mock('id', 'echo 0')
+        self.assertEqual(self.status('--save').returncode, 0)
+        rot = self.hist_file.with_suffix('.tsv.1')
+        rot.write_bytes(self.hist_file.read_bytes())
+        rot.chmod(0o600)
+        self.mock('awk', 'case "$*" in *action=show*) echo "partial summary"; exit 3 ;; esac\nexec /usr/bin/awk "$@"')
+        p = self.status('--saved')
+        self.assertEqual(p.returncode, 1)
+        self.assertNotIn('partial summary', p.out)
+        self.assertEqual(len(p.out.splitlines()), 1)
+        self.assertNotIn('partial summary', self.check(0, '모뎀: connected').out)
+
     def test_saved_history_rotated_errors_and_permissions(self):
         import os
         self.mock('id', 'echo 0')

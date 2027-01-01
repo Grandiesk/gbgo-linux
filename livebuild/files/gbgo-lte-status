@@ -325,9 +325,9 @@ write_history() {
     if [ "$dir" = "$HISTORY_DIR" ]; then mkdir -p "$dir" || return 1; fi
     case "$(stat -c '%u:%a' "$dir")" in 0:7[0145][0145]) ;; *) return 1 ;; esac
   done
-  # 파일은 rename으로 바뀌므로 디렉터리 inode에 잠근다.
+  # 파일은 rename으로 바뀌므로 디렉터리 inode에 잠근다. 저장과 조회는 1초 안에 끝나므로 서로 잠깐 기다린다.
   exec 9< "$HISTORY_DIR"
-  flock -n 9 || return 1
+  flock -w 3 9 || return 1
   collect_row || return 1
   for file in "$HISTORY_FILE" "$HISTORY_FILE.1"; do
     [ ! -L "$file" ] || return 1
@@ -433,7 +433,7 @@ check_saved_file() {
 }
 
 # 저장된 다중 부팅 이력 요약(읽기 전용, 회전본 .1→현재 파일 순으로 최대 2파일, 원문·식별자·5자리 숫자 미출력, 기본 종료 코드 0/1/2 불변)
-saved_history() {
+saved_history() (
   if [ -L "$HISTORY_DIR" ] || { [ -e "$HISTORY_DIR" ] && [ ! -d "$HISTORY_DIR" ]; }; then
     echo "저장 이력: 확정할 수 없음 (경로 오류)"
     return 1
@@ -455,6 +455,18 @@ saved_history() {
       echo "저장 이력: 확정할 수 없음 (읽기 권한 없음)"
       return 1
     fi
+    # 저장의 두 rename 사이에 서로 다른 세대의 파일을 읽지 않는다.
+    # 조회 가능한 root만 디렉터리를 열고, 서브셸 종료와 함께 잠금을 푼다.
+    if [ "$uid" = 0 ]; then
+      exec 8< "$HISTORY_DIR"
+      flock -s -w 3 8 2>/dev/null || {
+        echo "저장 이력: 확정할 수 없음 (잠금 실패)"
+        return 1
+      }
+    fi
+  else
+    echo "저장 이력: 없음"
+    return 0
   fi
   set --
   rc=0; check_saved_file "$HISTORY_FILE.1" "회전본 " || rc=$?
@@ -473,12 +485,17 @@ saved_history() {
     echo "저장 이력: 없음"
     return 0
   fi
-  if ! history_rows show "$@"; then
-    echo "저장 이력: 확정할 수 없음 (헤더 형식 오류)"
+  # 두 파일 처리가 모두 성공한 뒤에만 최대 여섯 줄을 출력한다.
+  if summary=$(history_rows show "$@"); then
+    printf '%s\n' "$summary"
+  else
+    case $? in
+      2) echo "저장 이력: 확정할 수 없음 (헤더 형식 오류)" ;;
+      *) echo "저장 이력: 확정할 수 없음 (조회 실패)" ;;
+    esac
     return 1
   fi
-  return 0
-}
+)
 
 # 저장은 손상 행이 하나라도 있으면 중단하고, 조회는 유효 행만 요약한다.
 history_rows() {
