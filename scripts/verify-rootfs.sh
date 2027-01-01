@@ -1,7 +1,13 @@
 #!/bin/sh
 # 루트FS 및 내장 ESP 산출물 핵심 무결성 검증 (디버깅 지뢰 제거 여부 포함)
 R=/root/gbgo-build/rootfs
-O=${GBGO_OUT:-/opt/gbgo-remote/out}/internal-esp/gbgo
+if [ "${1:-}" = --usb-image ]; then
+  O=/root/gbgo-build/esp
+  cfg=$O/grub/grub.cfg
+else
+  O=${GBGO_OUT:-/opt/gbgo-remote/out}/internal-esp/gbgo
+  cfg=$O/grub.cfg
+fi
 . /opt/gbgo-remote/livebuild/build-lib.sh
 # 하나라도 실패하면 종료 코드 1.
 bad=0
@@ -27,7 +33,7 @@ chk "ping capability"          "getcap $R/usr/bin/ping | grep -q cap_net_raw"
 chk "덮개 무시"                "grep -q HandleLidSwitch=ignore $R/etc/systemd/logind.conf.d/gbgo-lid.conf"
 chk "pd-mapper mask"           "[ \"\$(readlink $R/etc/systemd/system/pd-mapper.service)\" = /dev/null ]"
 chk "rmtfs 드롭인"             "grep -q StartLimitIntervalSec=0 $R/etc/systemd/system/rmtfs.service.d/gbgo.conf"
-chk "내장ESP 기본=0(LTE)"      "grep -q '^set default=0' $O/grub.cfg && ! grep -q 'rootdelay=' $O/grub.cfg"
+chk "ESP 기본=0(LTE)"          "grep -q '^set default=0' $cfg && ! grep -q 'rootdelay=' $cfg"
 chk "DTB IPA 1 MiB·충전기"     "fdtget -t x $O/dtb/lte-full.dtb /reserved-memory/ipa-fw@8ec00000 reg | grep -q '100000' && dtc -I dtb -O dts $O/dtb/lte-full.dtb 2>/dev/null | grep -q 'ti,bq25710'"
 chk "bq25710·ps8743 DKMS"     "ls $R/lib/modules/*/updates/dkms/bq25710_charger.ko* && ls $R/lib/modules/*/updates/dkms/ps8743_mux.ko*"
 chk "충전 상한 85%"            "grep -q charge_limit=85 $R/etc/modprobe.d/bq25710.conf"
@@ -40,6 +46,8 @@ chk "ESP 알림 훅" "[ -f $H ] && [ ! -L $H ] && [ -x $H ] && cmp $LB/files/gbg
 chk "ESP 읽기 전용 도구" "[ -x $S/gbgo-sync-esp ] && cmp $LB/files/gbgo-sync-esp.example $S/gbgo-sync-esp && cmp $LB/pe-strip-sig.py $S/gbgo-pe-strip"
 chk "커널 고정 도구" "[ -x $S/gbgo-kernel-hold ] && cmp $LB/files/gbgo-kernel-hold $S/gbgo-kernel-hold"
 chk "커널 버전 고정"            "( for p in linux-image-arm64 linux-headers-arm64; do grep -A2 \"^Package: \$p\$\" $R/var/lib/dpkg/status | grep -q 'hold ok installed' || exit 1; done )"
-chk "내장ESP 패키지 해시"        "[ -s $O/loader-id ] && cd $O/.. && sha256sum -c --quiet SHA256SUMS"
+if [ "${1:-}" != --usb-image ]; then
+  chk "내장ESP 패키지 해시"      "[ -s $O/loader-id ] && cd $O/.. && sha256sum -c --quiet SHA256SUMS"
+fi
 
 [ "$bad" = 0 ] || { echo "실패 $bad개" >&2; exit 1; }

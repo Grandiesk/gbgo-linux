@@ -9,6 +9,15 @@ LB = SRC / 'livebuild'
 OUT = SRC / 'out'
 
 
+def keep_checks(*names):
+    """모의 루트에서 지정한 검사만 실행한다. 조건문 본문은 비우지 않는다."""
+    verify = SRC / 'scripts/verify-rootfs.sh'
+    lines = verify.read_text().splitlines()
+    verify.write_text('\n'.join(':' if l.lstrip().startswith('chk "') and not any(n in l for n in names)
+                                else l for l in lines) + '\n')
+    return verify
+
+
 def bind_sentinel(at):
     """호스트 장치 디렉터리 대신 쓰는 표식 폴더를 루트 안에 바인드한다."""
     host = Path('/tmp/host-dev')
@@ -208,11 +217,7 @@ esac
         self.assertEqual(sync.read_bytes(), (LB / 'files/gbgo-sync-esp.example').read_bytes())
 
         # 빈 루트에서 이번에 설치한 파일 검사만 실행한다.
-        verify = SRC / 'scripts/verify-rootfs.sh'
-        checks = ('ESP 알림 훅', 'ESP 읽기 전용 도구', '커널 고정 도구')
-        lines = verify.read_text().splitlines()
-        verify.write_text('\n'.join(l for l in lines if not l.startswith('chk "') or
-                                   any(name in l for name in checks)) + '\n')
+        verify = keep_checks('ESP 알림 훅', 'ESP 읽기 전용 도구', '커널 고정 도구')
         self.assertOk(run(verify))
         for path in (hook, sync, sbin / 'gbgo-kernel-hold'):
             path.chmod(0o644)
@@ -336,13 +341,64 @@ class Image(Base):
     def setUp(self):
         super().setUp()
         make_rootfs()
+        keep_checks('ESP 기본=0', 'DTB IPA', '내장ESP 패키지 해시')
+        (MOCK / 'board.dts').write_text(hostns.DTS.rsplit('};', 1)[0] + '''
+reserved-memory { ipa-fw@8ec00000 { reg = <0 0x8ec00000 0 0x100000>; }; };
+charger { compatible = "ti,bq25710"; };
+};''')
 
     def assertNoImage(self):
         self.assertFalse((OUT / 'gbgo-live.img').exists(), '실패한 빌드의 이미지가 나옴')
 
+    def test_direct_verify_failure_keeps_outputs(self):
+        # 실제 검사 전체를 쓴다. 모의 루트에는 필수 도구가 없다.
+        verify = 'scripts/verify-rootfs.sh'
+        (SRC / verify).write_bytes((hostns.TREE / verify).read_bytes())
+        for previous in (False, True):
+            with self.subTest(previous=previous):
+                OUT.mkdir(exist_ok=True)
+                if previous:
+                    for suffix in ('img', 'img.sha256', 'img.gz', 'img.size', 'packages.tsv', 'build.txt'):
+                        (OUT / f'gbgo-live.{suffix}').write_text('previous')
+                    (OUT / 'internal-esp').mkdir()
+                    (OUT / 'internal-esp/SHA256SUMS').write_text('previous')
+                def snapshot():
+                    return {f.relative_to(OUT): sha(f) for f in OUT.rglob('*') if f.is_file()}
+                old = snapshot()
+                p = run(LB / '30-image.sh')
+                self.assertEqual(snapshot(), old)
+                self.assertFails(p)
+                self.assertIn('FAIL 커널 고정 도구', p.out)
+                self.assertIn('OK   DTB IPA', p.out)
+                self.assertNotIn('내장ESP 패키지 해시', p.out)
+
+    def test_record_failure_keeps_outputs(self):
+        """이미지를 다 만든 뒤 패키지 기록이 실패해도 이전 산출물이 바뀌지 않는다."""
+        OUT.mkdir()
+        for suffix in ('img', 'img.sha256', 'img.gz', 'img.size', 'packages.tsv', 'build.txt'):
+            (OUT / f'gbgo-live.{suffix}').write_text('previous')
+        write_exe(MOCK / 'dpkg-query', '#!/bin/sh\nexit 1\n')
+        p = run(LB / '30-image.sh')
+        self.assertFails(p)
+        self.assertIn('패키지 목록 기록 실패', p.out)
+        self.assertEqual({f.name: f.stat().st_size for f in OUT.iterdir()},
+                         {f'gbgo-live.{x}': 8 for x in ('img', 'img.sha256', 'img.gz', 'img.size', 'packages.tsv', 'build.txt')})
+
+    def test_partial_publish_has_no_hash(self):
+        for name in ('img', 'packages.tsv', 'build.txt'):
+            with self.subTest(name=name):
+                OUT.mkdir(exist_ok=True)
+                (OUT / 'gbgo-live.img.sha256').write_text('previous')
+                write_exe(MOCK / 'mv', f'#!/bin/sh\nfor a; do :; done\n[ "$a" != {OUT}/gbgo-live.{name} ] || exit 1\nexec /usr/bin/mv "$@"\n')
+                self.assertFails(run(LB / '30-image.sh'))
+                self.assertFalse((OUT / 'gbgo-live.img.sha256').exists())
+
     def test_ok_image_and_records(self):
         p = run(LB / '30-image.sh')
         self.assertOk(p)
+        self.assertIn('OK   ESP 기본=0', p.out)
+        self.assertIn('OK   DTB IPA', p.out)
+        self.assertNotIn('주의:', p.out)
         img = OUT / 'gbgo-live.img'
         want = (OUT / 'gbgo-live.img.sha256').read_text().split()[0]
         with img.open('rb') as f:
@@ -356,6 +412,12 @@ class Image(Base):
         self.assertIn('demo\t1.2-3', (OUT / 'gbgo-live.packages.tsv').read_text())
         self.assertIn(f'image_sha256={want}', (OUT / 'gbgo-live.build.txt').read_text())
         self.assertIn('hostname: gbgo-live\r\n', (B / 'esp/README.txt').read_bytes().decode())
+        self.assertEqual(list(OUT.glob('*.tmp')), [])
+        # 이전 압축본이 있으면 새 이미지와 한 벌이 아니라고 알린다.
+        (OUT / 'gbgo-live.img.gz').write_text('previous')
+        p = run(LB / '30-image.sh')
+        self.assertOk(p)
+        self.assertIn('주의:', p.out)
 
     def test_fs_check_failure(self):
         for tool in ('e2fsck', 'fsck.vfat'):
@@ -611,9 +673,7 @@ class Verify(Base):
         ssh = R / 'etc/ssh'
         ssh.mkdir()
         (ssh / 'sshd_config').touch()
-        verify = SRC / 'scripts/verify-rootfs.sh'
-        lines = verify.read_text().splitlines()
-        verify.write_text('\n'.join(l for l in lines if not l.startswith('chk "') or 'SSH 호스트 키' in l) + '\n')
+        verify = keep_checks('SSH 호스트 키')
         self.assertOk(run(verify))
         for name in ('ssh_host_ed25519_key', 'ssh_host_rsa_key.pub', 'ssh_host_other'):
             with self.subTest(name=name):
@@ -628,10 +688,7 @@ class Verify(Base):
         make_rootfs()
         self.assertFails(run(SRC / 'scripts/verify-rootfs.sh'))
         # 만족하는 항목 하나만 남기면 성공이어야 한다.
-        f = SRC / 'scripts/verify-rootfs.sh'
-        keep = [l for l in f.read_text(encoding='utf-8').split('\n') if not l.startswith('chk "') or '부팅 지뢰' in l]
-        f.write_text('\n'.join(keep), encoding='utf-8')
-        self.assertOk(run(f))
+        self.assertOk(run(keep_checks('부팅 지뢰')))
 
 
 if __name__ == '__main__':

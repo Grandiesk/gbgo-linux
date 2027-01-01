@@ -20,7 +20,7 @@ cleanup() {
     umount "$R/proc" || { echo "!! $R/proc 마운트 해제 실패" >&2; [ "$rc" != 0 ] || rc=1; }
   fi
   restore_resolver "$R" || rc=1
-  rm -f "$OUT/gbgo-live.img.tmp" "$OUT/gbgo-live.img.sha256.tmp"
+  for f in img img.sha256 packages.tsv packages.tsv.tmp build.txt; do rm -f "$OUT/gbgo-live.$f.tmp"; done
   exit "$rc"
 }
 trap cleanup EXIT
@@ -107,6 +107,12 @@ printf '%s\r\n' 'Galaxy Book Go LTE Linux USB' \
   '- console commands: crd (Chrome Remote Desktop) | desktop (Wayland Desktop)' \
   '- hostname: gbgo-live' > "$E/README.txt"
 
+# 직접 실행은 여기서 루트와 USB 부팅 파일을 검사한다. rebuild-all 은
+# 임시 폴더에 40단계까지 모은 뒤 내장 ESP 패키지와 함께 검사한다.
+if [ "$OUT" != "$SRC/out/.unverified" ]; then
+  sh "$SRC/scripts/verify-rootfs.sh" --usb-image
+fi
+
 # --- 파티션 이미지 ---
 ESP_MB=512
 usage=$(du -sm --exclude=./boot/efi "$R")
@@ -153,14 +159,10 @@ cp "$IMG" "$OUT/gbgo-live.img.tmp"
 got=$(sha256sum < "$OUT/gbgo-live.img.tmp")
 got=${got%% *}
 [ "$want" = "$got" ] || die "이미지 복사본 검증 실패"
-rm -f "$OUT/gbgo-live.img.sha256"
-mv -f "$OUT/gbgo-live.img.tmp" "$OUT/gbgo-live.img"
 printf '%s  %s\n' "$want" gbgo-live.img > "$OUT/gbgo-live.img.sha256.tmp"
-mv -f "$OUT/gbgo-live.img.sha256.tmp" "$OUT/gbgo-live.img.sha256"
-cat "$OUT/gbgo-live.img.sha256"
 
 # 이 이미지에 들어간 패키지 버전과 빌드 도구
-record_packages "$R" "$OUT/gbgo-live.packages.tsv"
+record_packages "$R" "$OUT/gbgo-live.packages.tsv.tmp"
 {
   echo "date=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   echo "image_sha256=$want"
@@ -169,5 +171,13 @@ record_packages "$R" "$OUT/gbgo-live.packages.tsv"
   for p in mmdebstrap dosfstools mtools e2fsprogs fdisk grub-common device-tree-compiler; do
     echo "host_$p=$(dpkg-query -W -f='${Version}' "$p" 2>/dev/null || echo none)"
   done
-} > "$OUT/gbgo-live.build.txt"
+} > "$OUT/gbgo-live.build.txt.tmp"
+
+# 모두 준비된 뒤에만 이전 것을 바꾼다. 해시를 먼저 지우고 마지막에 옮겨, 중간에 끊기면 해시 없는 상태가 된다.
+rm -f "$OUT/gbgo-live.img.sha256"
+for f in img packages.tsv build.txt img.sha256; do mv -fT "$OUT/gbgo-live.$f.tmp" "$OUT/gbgo-live.$f"; done
+cat "$OUT/gbgo-live.img.sha256"
 ls -l "$OUT"
+if [ -e "$OUT/gbgo-live.img.gz" ] || [ -e "$OUT/internal-esp" ]; then
+  echo "주의: $OUT 의 압축본(.img.gz, .img.size)과 internal-esp 는 이 이미지와 한 벌이 아니다. 배포할 한 벌은 rebuild-all 로 만들 것"
+fi

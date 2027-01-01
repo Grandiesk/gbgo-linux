@@ -72,6 +72,8 @@ MUTANTS = [
     ('검증에 실패한 작업용 이미지를 남김', LB + 'rebuild-all.sh.example', 'rm -f "$IMG"; fi', ':; fi', 'build', 'test_failure_keeps_previous_set'),
     ('옮기기 전에 옛 해시를 지우지 않음', LB + 'rebuild-all.sh.example', 'rm -f "$O/gbgo-live.img.sha256"\n', '', 'build', 'test_partial_publish_is_unusable'),
     ('호스트 키가 든 루트로 이미지 생성', LB + '30-image.sh', 'no_host_keys "$R" ||', 'true ||', 'build', 'test_host_key_stops_image'),
+    ('직접 실행한 30단계가 루트 검증 실패 무시', LB + '30-image.sh', 'sh "$SRC/scripts/verify-rootfs.sh" --usb-image', 'sh "$SRC/scripts/verify-rootfs.sh" --usb-image || true', 'build', 'test_direct_verify_failure_keeps_outputs'),
+    ('기록을 만들기 전에 이전 해시를 지움', LB + '30-image.sh', 'record_packages "$R" "$OUT/gbgo-live.packages.tsv.tmp"\n', 'rm -f "$OUT/gbgo-live.img.sha256"\nrecord_packages "$R" "$OUT/gbgo-live.packages.tsv.tmp"\n', 'build', 'test_record_failure_keeps_outputs'),
     # 드라이버와 전원 기록
     ('IRQ 복구 작업이 한 번만 실행됨', S2, 'if (!ok || !chip->irq_requested)\n\t\ts2mm005_schedule(chip);\n}', 'if (!chip->irq_requested || (ok && false))\n\t\ts2mm005_schedule(chip);\n}', 'drivers', 's2mm005_test wake'),
     ('첫 a3 응답을 연결로 채택', S2, 's[0] == 0xa3 || s[0] == 0', 's[0] == 0', 'drivers', 's2mm005_test wake'),
