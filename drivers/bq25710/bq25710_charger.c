@@ -254,6 +254,7 @@ static void bq_work(struct work_struct *w)
 
 	if (bq_read(bq, BQ25710_CHARGER_STATUS, &bq->status)) {
 		/* can't see the charger: stop and retry */
+		bq->iin_dpm_valid = false; /* this cycle skips IIN_DPM */
 		bq_stop(bq);
 		snprintf(bq->reason, sizeof(bq->reason), "charger read failed");
 		goto out;

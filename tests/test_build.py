@@ -16,6 +16,9 @@ PRELOAD_LINK = 'etc/systemd/system/multi-user.target.wants/gbgo-preload.service'
 FCITX_PROFILE = 'usr/local/share/gbgo/fcitx5/profile'
 FCITX_CONFIG = 'usr/local/share/gbgo/fcitx5/config'
 FCITX_HOOK = 'etc/X11/Xsession.d/65gbgo-fcitx5-profile'
+BT_ADDR_BIN = 'usr/local/sbin/gbgo-bt-addr'
+BT_ADDR_UNIT = 'etc/systemd/system/gbgo-bt-addr.service'
+BT_ADDR_LINK = 'etc/systemd/system/multi-user.target.wants/gbgo-bt-addr.service'
 LID = 'etc/systemd/logind.conf.d/gbgo-lid.conf'
 LID_POLICY = ('[Login]\nHandleLidSwitch=suspend\nHandleLidSwitchExternalPower=suspend\n'
               'HandleLidSwitchDocked=ignore\n')
@@ -178,6 +181,9 @@ exit {rc}
             self.assertEqual(str((R / PRELOAD_LINK).readlink()), '/' + PRELOAD_UNIT)
             self.assertTrue((R / FCITX_PROFILE).is_file())
             self.assertTrue((R / FCITX_HOOK).is_file())
+            self.assertTrue((R / BT_ADDR_BIN).is_file())
+            self.assertTrue((R / BT_ADDR_UNIT).is_file())
+            self.assertFalse((R / BT_ADDR_LINK).exists() or (R / BT_ADDR_LINK).is_symlink())
         self.assertEqual((R / 'etc/systemd/system/default.target').readlink().name, 'multi-user.target')
         self.assertFails(run(LB / '10-rootfs.sh', env={'GBGO_XFCE': 'yes'}))
         self.assertTrue((R / SEAT).is_file())
@@ -751,6 +757,9 @@ esac
         self.assertEqual(str((R / PRELOAD_LINK).readlink()), '/' + PRELOAD_UNIT)
         self.assertTrue((R / FCITX_PROFILE).is_file())
         self.assertTrue((R / FCITX_HOOK).is_file())
+        self.assertTrue((R / BT_ADDR_BIN).is_file())
+        self.assertTrue((R / BT_ADDR_UNIT).is_file())
+        self.assertFalse((R / BT_ADDR_LINK).exists() or (R / BT_ADDR_LINK).is_symlink())
         cmd = next(l.split() for l in (MOCK / 'xfce-apt.log').read_text().splitlines() if ' install ' in l)
         self.assertIn('--no-install-recommends', cmd)
         self.assertIn('--no-remove', cmd)
@@ -1052,6 +1061,69 @@ class Verify(Base):
             self.assertFalse(outside.exists())
             target.unlink()
             self.assertOk(run(install))
+        self.assertOk(run(verify))
+
+    def test_bt_addr(self):
+        make_rootfs()
+        cui_target(R)
+        verify = keep_checks('BT 주소 도구')
+        self.assertFails(run(verify))
+        install = MOCK / 'install-bt-addr'
+        install.write_text(f'set -eu\n. {LB}/build-lib.sh\ninstall_bt_addr {R}\n')
+        self.assertOk(run(install))
+        self.assertOk(run(install))
+        self.assertOk(run(verify))
+        files = {BT_ADDR_BIN: ('gbgo-bt-addr', 0o755), BT_ADDR_UNIT: ('gbgo-bt-addr.service', 0o644)}
+        for dst, (src, mode) in files.items():
+            with self.subTest(dst=dst):
+                f = R / dst
+                self.assertTrue(f.is_file() and not f.is_symlink())
+                self.assertEqual((f.stat().st_uid, f.stat().st_gid, f.stat().st_mode & 0o777), (0, 0, mode))
+                text = (LB / 'files' / src).read_text()
+                self.assertEqual(f.read_text(), text)
+                f.chmod(0o600)
+                self.assertFails(run(verify))
+                f.chmod(mode)
+                f.write_text(text + '# modified\n')
+                self.assertFails(run(verify))
+                f.unlink()
+                self.assertFails(run(verify))
+                self.assertOk(run(install))
+        self.assertEqual(ini_sections(R / BT_ADDR_UNIT), {
+            'Unit': {'Description': 'Configure WCN3991 Bluetooth public address from machine-id',
+                     'After': 'local-fs.target', 'Before': 'bluetooth.service',
+                     'ConditionPathExists': '/etc/machine-id'},
+            'Service': {'Type': 'oneshot', 'ExecStart': '/usr/local/sbin/gbgo-bt-addr --index 0 --wait 15',
+                        'RemainAfterExit': 'yes'},
+            'Install': {'WantedBy': 'multi-user.target'}})
+        outside = MOCK / 'outside-bt-addr'
+        for dst in files:
+            target = R / dst
+            target.unlink()
+            target.symlink_to(outside)
+            self.assertFails(run(verify))
+            self.assertFails(run(install))
+            self.assertFalse(outside.exists())
+            target.unlink()
+            self.assertOk(run(install))
+        self.assertOk(run(verify))
+        # 기본 비활성: 어떤 wants/requires 디렉터리에도 활성 링크가 없어야 한다.
+        enable_cmd = MOCK / 'enable-bt-addr'
+        enable_cmd.write_text(f'set -eu\nsystemctl --root={R} enable gbgo-bt-addr.service\n')
+        self.assertOk(run(enable_cmd))
+        self.assertTrue((R / BT_ADDR_LINK).is_symlink())
+        self.assertFails(run(verify))
+        (R / BT_ADDR_LINK).unlink()
+        self.assertOk(run(verify))
+        for rel in ('etc/systemd/system/bluetooth.target.wants/gbgo-bt-addr.service',
+                    'etc/systemd/system/bluetooth.service.requires/gbgo-bt-addr.service',
+                    'usr/lib/systemd/system/multi-user.target.wants/gbgo-bt-addr.service'):
+            with self.subTest(link=rel):
+                link = R / rel
+                link.parent.mkdir(parents=True, exist_ok=True)
+                link.symlink_to('/etc/systemd/system/gbgo-bt-addr.service')
+                self.assertFails(run(verify))
+                link.unlink()
         self.assertOk(run(verify))
 
     def test_lte_firmware(self):

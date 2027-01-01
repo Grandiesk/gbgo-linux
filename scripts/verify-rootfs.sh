@@ -84,6 +84,21 @@ check_fcitx5_file() {
   [ -f "$3" ] && [ ! -L "$3" ] && [ "$(stat -c '%u:%g:%a' "$3")" = "0:0:$1" ] && cmp -- "$2" "$3"
 }
 chk "fcitx5 초기 프로필" "fcitx5_files check_fcitx5_file $R"
+check_bt_addr_file() {
+  [ -f "$3" ] && [ ! -L "$3" ] && [ "$(stat -c '%u:%g:%a' "$3")" = "0:0:$1" ] || return 1
+  cmp -s -- "$2" "$3"
+}
+bt_addr_disabled() {
+  for d in "$R/etc/systemd/system" "$R/usr/lib/systemd/system" "$R/lib/systemd/system"; do
+    [ -d "$d" ] || continue
+    found=$(find "$d" -maxdepth 2 -name 'gbgo-bt-addr.service' \( -path '*.wants/*' -o -path '*.requires/*' \) -print) || return 1
+    [ -z "$found" ] || return 1
+  done
+}
+bt_addr_ready() {
+  bt_addr_files check_bt_addr_file "$R" && bt_addr_disabled
+}
+chk "BT 주소 도구(기본 비활성)" "bt_addr_ready"
 chk "CRD·데스크톱·한글·화면"   "[ -x $R/usr/local/bin/crd ] && [ -x $R/usr/local/bin/desktop ] && [ -x $R/usr/local/bin/gbgo-browser ] && [ -x $R/usr/local/sbin/gbgo-lid ] && [ -f $R/etc/xdg/waybar/config.jsonc ] && [ -f $R/usr/local/share/gbgo/wallpaper.png ] && [ -x $R/usr/bin/fcitx5 ]"
 chk "halt -> poweroff"         "[ \"\$(readlink $R/etc/systemd/system/halt.target)\" = /lib/systemd/system/poweroff.target ]"
 chk "triggerhappy root·키설정" "grep -q 'user root' $R/etc/systemd/system/triggerhappy.service.d/gbgo.conf && grep -q KEY_VOLUMEDOWN $R/etc/triggerhappy/triggers.d/gbgo-keys.conf"

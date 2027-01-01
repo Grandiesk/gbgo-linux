@@ -654,19 +654,25 @@ class BtAddr(Scripts):
     def setUp(self):
         super().setUp()
         self.f = SRC / 'livebuild/files/gbgo-bt-addr'
-        self.mid = MOCK / 'machine-id'
+        self.mid = MOCK / 'machine id [test]'
         self.mid.write_text(self.MID + '\n')
-        self.sysfs = MOCK / 'bt'
+        self.sysfs = MOCK / 'bt devices'
         (self.sysfs / 'hci0').mkdir(parents=True)
         self.env = {'GBGO_MACHINE_ID': str(self.mid), 'GBGO_BT_SYSFS': str(self.sysfs)}
+        self.mock('id', 'echo 0')
 
     def mock_btmgmt(self, cur_addr='00:00:00:00:00:00', fail_cmd=''):
         self.mock('btmgmt', f'''IFS= read -r line || {{ echo "NO_STDIN" >> "$log"; exit 99; }}
 echo "btmgmt $*" >> "$log"
+echo "private-tool-output" >&2
 [ "$3" != "{fail_cmd}" ] || exit 1
 case "$3" in
-  info) printf 'hci0:\\tPrimary controller\\n\\taddr {cur_addr} version 10\\n' ;;
-  power|public-addr) exit 0 ;;
+  info) addr={cur_addr}
+        if [ -f "$log.addr" ]; then addr=$(cat "$log.addr"); fi
+        printf 'hci%s:\\tPrimary controller\\n\\taddr %s version 10\\n' "$2" "$addr" ;;
+  public-addr) [ "$#" = 4 ] || exit 98
+               if [ "{fail_cmd}" != lost ]; then echo "$4" > "$log.addr"; fi ;;
+  power) [ "$4" != "{fail_cmd}" ] || exit 1 ;;
   *) exit 98 ;;
 esac''')
 
@@ -687,15 +693,26 @@ esac''')
         self.mid.write_text(self.MID.upper() + '\n')
         p2 = run(self.f, '--print-addr', env=self.env)
         self.assertEqual((p2.returncode, p2.out.strip()), (0, addr))
+        self.mid.write_text('1' * 32)
+        p3 = run(self.f, '--print-addr', env=self.env)
+        self.assertEqual(p3.returncode, 0)
+        self.assertNotEqual(p3.out.strip(), addr)
 
     def test_invalid_machine_id_rejected(self):
-        for bad in ('', 'uninitialized\n', '0' * 32 + '\n', 'z' * 32 + '\n', 'abcd1234\n'):
+        for bad in ('', 'uninitialized\n', '0' * 32 + '\n', 'z' * 32 + '\n', 'abcd1234\n',
+                    self.MID[:16] + '\n' + self.MID[16:], self.MID + '\n' + self.MID, ' ' + self.MID):
             with self.subTest(bad=bad):
                 self.mid.write_text(bad)
                 p = run(self.f, '--print-addr', env=self.env)
                 self.assertEqual(p.returncode, 1, p.out)
         self.mid.unlink()
         self.assertEqual(run(self.f, '--print-addr', env=self.env).returncode, 1)
+        # 정상 길이의 값을 내보낸 뒤 읽기 오류가 발생해도 적용하지 않는다.
+        self.mid.write_text(self.MID)
+        self.mock('awk', f'echo {self.MID}; exit 1')
+        p = run(self.f, '--print-addr', env=self.env)
+        self.assertEqual(p.returncode, 1)
+        self.assertNotIn(self.MID, p.out)
 
     def test_apply_unconfigured_adapter_and_hide_mac(self):
         addr = run(self.f, '--print-addr', env=self.env).out.strip()
@@ -707,8 +724,96 @@ esac''')
             'btmgmt --index 0 info',
             'btmgmt --index 0 power off',
             f'btmgmt --index 0 public-addr {addr}',
+            'btmgmt --index 0 info',
             'btmgmt --index 0 power on',
         ])
+        self.log.write_text('')
+        self.assertEqual(run(self.f, env=self.env).returncode, 0)
+        self.assertEqual(self.log.read_text().splitlines(), ['btmgmt --index 0 info'])
+
+    def mock_unconfigured(self, setup=0, lost=False):
+        """주소 없는 컨트롤러. btmgmt 5.82 는 받지 않는 명령에도 오류만 출력하고 0 으로 끝난다."""
+        (MOCK / 'calls.setup').write_text(str(setup))
+        self.mock('sleep', 'echo "sleep $*" >> "$log"')
+        self.mock('btmgmt', f'''IFS= read -r line || exit 99
+echo "btmgmt $*" >> "$log"
+invalid() {{ printf '\\033[0;91mhci%s %s failed with status 0x11 (Invalid Index)\\n\\033[0m' "$1" "$2"; exit 0; }}
+n=$(cat "$log.setup")
+if [ "$3" = info ] || [ "$3" = config ]; then
+  if [ "$n" -gt 0 ]; then
+    if [ "$3" = config ] || [ -f "$log.addr" ]; then echo $((n-1)) > "$log.setup"; fi
+    invalid "$2" "$3"
+  fi
+fi
+case "$3" in
+  info) [ -f "$log.addr" ] || invalid "$2" info
+        printf 'hci%s:\\tPrimary controller\\n\\taddr %s version 10\\n' "$2" "$(cat "$log.addr")" ;;
+  config) missing=public-address; [ ! -f "$log.addr" ] || missing=
+          printf 'hci55488:\\tUnconfigured controller\\n\\tsupported options: public-address \\n\\tmissing options: %s \\n' "$missing" ;;
+  public-addr) if [ "{lost}" = False ]; then echo "$4" > "$log.addr"; fi; echo 2 > "$log.setup" ;;
+  power) [ -f "$log.addr" ] || invalid "$2" power ;;
+esac''')
+
+    def test_bt_unconfigured_controller(self):
+        addr = run(self.f, '--print-addr', env=self.env).out.strip()
+        # 펌웨어 적재 중에는 sysfs 노드가 있어도 info 와 config 를 모두 거부한다.
+        self.mock_unconfigured(setup=2)
+        p = run(self.f, '--wait', '15', env=self.env)
+        self.assertEqual(p.returncode, 0, p.out)
+        self.assertNotIn(addr, p.out)
+        calls = self.log.read_text().splitlines()
+        self.assertNotIn('btmgmt --index 0 power off', calls)
+        self.assertEqual(calls.count(f'btmgmt --index 0 public-addr {addr}'), 1)
+        self.assertEqual(calls[-1], 'btmgmt --index 0 power on')
+        self.assertEqual(calls.count('sleep 1'), 4)
+        # 기다릴 시간이 없으면 주소를 쓰지 않는다.
+        (MOCK / 'calls.addr').unlink()
+        self.log.write_text('')
+        self.mock_unconfigured(setup=2)
+        self.assertEqual(run(self.f, env=self.env).returncode, 1)
+        self.assertNotIn('public-addr', self.log.read_text())
+        # 설정한 주소가 나타나지 않으면 제한 시간 뒤 실패하고 켜지 않는다.
+        self.log.write_text('')
+        self.mock_unconfigured(lost=True)
+        self.assertEqual(run(self.f, env=self.env).returncode, 1)
+        self.assertNotIn('power on', self.log.read_text())
+        self.assertEqual(self.log.read_text().count('sleep 1'), 10)
+
+    def test_bt_index_and_readback(self):
+        self.mock('sleep', ':')
+        self.mock_btmgmt(fail_cmd='lost')
+        for index in ('65535', '65536', '999999999999999999999'):
+            with self.subTest(index=index):
+                self.assertEqual(run(self.f, '--index', index, env=self.env).returncode, 64)
+        self.assertFalse(self.log.exists())
+        p = run(self.f, env=self.env)
+        self.assertEqual(p.returncode, 1)
+        self.assertNotIn('power on', self.log.read_text())
+        self.assertNotIn('private-tool-output', p.out)
+        self.assertNotIn(self.MID, p.out)
+        (self.sysfs / 'hci1').mkdir()
+        self.log.write_text('')
+        self.mock('btmgmt', '''echo "$*" >> "$log"
+printf 'hci0: Primary controller\\n  addr 00:00:00:00:00:00 version 10\\n' ''')
+        self.assertEqual(run(self.f, '--index', '1', env=self.env).returncode, 1)
+        self.assertEqual(self.log.read_text().splitlines(), ['--index 1 info', '--index 1 config'])
+        self.mock_btmgmt()
+        self.assertEqual(run(self.f, '--index', '1', env=self.env).returncode, 0)
+        self.assertIn('btmgmt --index 1 power on', self.log.read_text())
+
+    def test_bt_permissions_and_tools(self):
+        self.mock_btmgmt()
+        self.mock('id', 'echo 1000')
+        self.assertEqual(run(self.f, '--print-addr', env=self.env).returncode, 0)
+        self.assertEqual(run(self.f, env=self.env).returncode, 1)
+        self.assertFalse(self.log.exists())
+        self.mock('id', 'echo 0')
+        (MOCK / 'btmgmt').unlink()
+        for command in ('sh', 'awk', 'tr', 'sha256sum'):
+            (MOCK / command).symlink_to('/usr/bin/' + command)
+        p = run(self.f, env={**self.env, 'PATH': str(MOCK)})
+        self.assertEqual(p.returncode, 1)
+        self.assertIn('btmgmt not found', p.out)
 
     def test_preserve_existing_public_address(self):
         self.mock_btmgmt('12:34:56:78:9A:BC')
@@ -721,11 +826,14 @@ esac''')
         for bad in (('--bad',), ('--index', 'abc'), ('--wait', '61'), ('--wait', '-1'), ('--help', 'x')):
             with self.subTest(bad=bad):
                 self.assertEqual(run(self.f, *bad, env=self.env).returncode, 64)
-        for fail_cmd in ('info', 'power', 'public-addr'):
+        for fail_cmd in ('info', 'power', 'public-addr', 'on'):
             with self.subTest(fail_cmd=fail_cmd):
                 self.log.write_text('')
                 self.mock_btmgmt('00:00:00:00:00:00', fail_cmd=fail_cmd)
-                self.assertEqual(run(self.f, env=self.env).returncode, 1)
+                p = run(self.f, env=self.env)
+                self.assertEqual(p.returncode, 1)
+                self.assertNotIn('private-tool-output', p.out)
+                (MOCK / 'calls.addr').unlink(missing_ok=True)
         # 어댑터 대기 후 출현
         (self.sysfs / 'hci0').rmdir()
         self.mock('sleep', f'mkdir -p "{self.sysfs}/hci0"')
@@ -737,6 +845,9 @@ esac''')
         # 서비스 유닛 정적 확인
         unit = (SRC / 'livebuild/files/gbgo-bt-addr.service').read_text(encoding='utf-8')
         self.assertIn('Before=bluetooth.service', unit)
+        self.assertIn('Type=oneshot', unit)
+        self.assertIn('ConditionPathExists=/etc/machine-id', unit)
+        self.assertIn('WantedBy=multi-user.target', unit)
         self.assertIn('ExecStart=/usr/local/sbin/gbgo-bt-addr --index 0 --wait 15', unit)
 
 

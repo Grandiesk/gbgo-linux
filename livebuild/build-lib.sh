@@ -76,6 +76,25 @@ install_fcitx5_profile() {
   fcitx5_files install_fcitx5_file "$1" || die "fcitx5 초기 프로필 설치 실패"
 }
 
+# 주소가 없는 WCN3991 기기용 보조 도구와 유닛. 기본 비활성으로만 설치한다(enable 금지).
+bt_addr_files() (
+  while read -r mode src dst; do
+    "$1" "$mode" "/opt/gbgo-remote/livebuild/files/$src" "$2/$dst" || return 1
+  done <<'EOF'
+755 gbgo-bt-addr usr/local/sbin/gbgo-bt-addr
+644 gbgo-bt-addr.service etc/systemd/system/gbgo-bt-addr.service
+EOF
+)
+
+install_bt_addr_file() {
+  [ "$(realpath -m "$3")" = "$3" ] || die "bt-addr 설치 경로에 링크가 있음: $3"
+  install -DT -o 0 -g 0 -m "$1" "$2" "$3"
+}
+
+install_bt_addr() {
+  bt_addr_files install_bt_addr_file "$1" || die "bt-addr 설치 실패"
+}
+
 # 새 루트(10)와 기존 루트(28)가 같은 선택 패키지와 로그인 설정을 쓴다.
 XFCE_PACKAGES="lightdm lightdm-gtk-greeter xfce4 xfce4-terminal xserver-xorg xserver-xorg-input-libinput xauth mate-polkit im-config fcitx5-frontend-gtk3 fcitx5-frontend-qt5 fcitx5-frontend-qt6 pulseaudio mesa-utils chromium fcitx5 fcitx5-hangul fonts-noto-cjk triggerhappy"
 XFCE_CONF=etc/lightdm/lightdm.conf.d/90-gbgo-xfce.conf

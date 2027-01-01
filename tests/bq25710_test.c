@@ -54,6 +54,7 @@ static int power_supply_get_property(struct power_supply *p, enum power_supply_p
 }
 
 static u16 regs[256];
+static int fail_status;
 static int opt0_reads, writes, stop_writes, charge_writes, fail_opt0_read, fail_opt0_write, stuck, fail_stop, fail_iin_dpm;
 static int i2c_smbus_read_word_data(struct i2c_client *c, u8 reg)
 {
@@ -61,6 +62,8 @@ static int i2c_smbus_read_word_data(struct i2c_client *c, u8 reg)
 	if (reg == 0x12 && ++opt0_reads == fail_opt0_read)
 		return -EREMOTEIO;
 	if (reg == 0x22 && fail_iin_dpm)
+		return -EREMOTEIO;
+	if (reg == 0x20 && fail_status)
 		return -EREMOTEIO;
 	return regs[reg];
 }
@@ -127,6 +130,7 @@ int main(int argc, char **argv)
 			{ 0x0000,   50000 },	/* SLUSD20B: code 0 reads back as 50 mA */
 			{ 0x0100,   50000 },
 			{ 0x0a00,  500000 },
+			{ 0x8aff,  500000 },	/* reserved bits do not change the code */
 			{ 0x4100, 3250000 },
 			{ 0x7f00, 6350000 },
 		};
@@ -143,6 +147,19 @@ int main(int argc, char **argv)
 		fail_iin_dpm = 1;
 		bq_work(&bq->work.work);
 		assert(charger_desc->get_property(&charger, POWER_SUPPLY_PROP_INPUT_CURRENT_LIMIT, &v) == -ENODATA);
+		fail_iin_dpm = 0;
+		regs[0x22] = 0x0900;
+		bq_work(&bq->work.work);
+		assert(charger_desc->get_property(&charger, POWER_SUPPLY_PROP_INPUT_CURRENT_LIMIT, &v) == 0);
+		assert(v.intval == 450000);
+		fail_status = 1;	/* work exits before reading IIN_DPM */
+		bq_work(&bq->work.work);
+		assert(charger_desc->get_property(&charger, POWER_SUPPLY_PROP_INPUT_CURRENT_LIMIT, &v) == -ENODATA);
+		fail_status = 0;
+		regs[0x22] = 0;
+		bq_work(&bq->work.work);
+		assert(charger_desc->get_property(&charger, POWER_SUPPLY_PROP_INPUT_CURRENT_LIMIT, &v) == 0);
+		assert(v.intval == 50000);
 		the_driver->remove(&client);
 		assert(regs[0x14] == 0 && !work_pending);
 		return 0;

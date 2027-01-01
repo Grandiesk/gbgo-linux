@@ -3,16 +3,19 @@
 # 공개 저장소에 기기별 MAC 을 적지 않기 위해 /etc/machine-id 를 도메인 분리 SHA-256 해시해
 # IEEE 802 로컬 관리 유니캐스트(bit 1=1, bit 0=0) 주소를 만든다.
 # 어댑터에 이미 00:00:00:00:00:00 이 아닌 주소가 있으면 덮어쓰지 않는다.
+# DT 의 local-bd-address 등으로 주소를 받지 못한 어댑터는 커널이 unconfigured 로 등록한다.
 set -eu
+export LC_ALL=C
 
 usage() {
   cat <<'EOF'
 Usage: gbgo-bt-addr [--index N] [--wait SEC] [--print-addr] [--help]
 
-  --index N      HCI controller index (default: 0)
-  --wait SEC     Wait up to SEC seconds (0..60) for controller sysfs node
+  --index N      HCI controller index (0..65534, default: 0)
+  --wait SEC     Wait up to SEC seconds (0..60) for the controller to appear and finish setup
   --print-addr   Derive and print the IEEE 802 local unicast address without touching HCI
   --help         Show this help
+Applying an address requires root. Do not publish --print-addr output.
 EOF
 }
 
@@ -50,24 +53,23 @@ while [ "$#" -gt 0 ]; do
 done
 
 case "$idx" in ''|*[!0-9]*) exit 64 ;; esac
+# BlueZ stores the index in uint16_t and reserves 0xffff for MGMT_INDEX_NONE.
+[ "$idx" -lt 65535 ] 2>/dev/null || exit 64
 case "$wait_sec" in ''|*[!0-9]*) exit 64 ;; esac
 [ "$wait_sec" -le 60 ] || exit 64
 
 derive_addr() {
   mid_file=${GBGO_MACHINE_ID:-/etc/machine-id}
   [ -r "$mid_file" ] && [ -f "$mid_file" ] || die "cannot read machine-id"
-  mid=$(tr -d ' \t\r\n' < "$mid_file" | tr 'A-F' 'a-f')
-  case "$mid" in
-    ????????????????????????????????) ;;
-    *) die "invalid machine-id length" ;;
-  esac
-  case "$mid" in
-    *[!0-9a-f]*) die "invalid machine-id format" ;;
-    00000000000000000000000000000000) die "zero machine-id" ;;
-  esac
+  mid=$(awk '
+    NR != 1 || length != 32 || /[^0-9a-fA-F]/ || /^0+$/ { exit 1 }
+    { print tolower($0) }
+    END { if (!NR) exit 1 }
+  ' 2>/dev/null < "$mid_file") || die "invalid or unreadable machine-id"
   hash=$(printf 'gbgo-bt-addr\n%s\n' "$mid" | sha256sum)
   hex=${hash%%[[:space:]]*}
-  [ "${#hex}" -ge 12 ] || die "sha256sum output invalid"
+  [ "${#hex}" -eq 64 ] || die "sha256sum output invalid"
+  case "$hex" in *[!0-9a-f]*) die "sha256sum output invalid" ;; esac
   b0=$(( (0x${hex%${hex#??}} & 0xfc) | 0x02 ))
   rest=${hex#??}
   b1=${rest%${rest#??}}; rest=${rest#??}
@@ -87,6 +89,7 @@ if [ "$print_only" = 1 ]; then
   exit 0
 fi
 
+[ "$(id -u)" = 0 ] || die "applying an address requires root"
 command -v btmgmt >/dev/null 2>&1 || die "btmgmt not found"
 
 sysfs=${GBGO_BT_SYSFS:-/sys/class/bluetooth}
@@ -102,19 +105,44 @@ run_btmgmt() {
   printf '\n' | timeout 5 btmgmt --index "$idx" "$@"
 }
 
-info=$(run_btmgmt info 2>/dev/null) || die "btmgmt info failed on hci$idx"
-cur=$(printf '%s\n' "$info" | awk '
+current_addr() {
+  info=$(run_btmgmt info 2>/dev/null) || die "btmgmt info failed on hci$idx"
+  printf '%s\n' "$info" | awk -v target="hci$idx:" '
+  /^hci[0-9]+:/ { selected = ($1 == target) }
+  !selected { next }
   /^[[:space:]]*addr[[:space:]]+[0-9A-Fa-f][0-9A-Fa-f]:[0-9A-Fa-f][0-9A-Fa-f]:[0-9A-Fa-f][0-9A-Fa-f]:[0-9A-Fa-f][0-9A-Fa-f]:[0-9A-Fa-f][0-9A-Fa-f]:[0-9A-Fa-f][0-9A-Fa-f]([[:space:]]|$)/ {
     print toupper($2)
     exit
   }
-')
-[ -n "$cur" ] || die "cannot determine current address on hci$idx"
+  '
+}
+# unconfigured 어댑터는 info 와 power 를 거부한다. btmgmt 는 이때도 0 으로 끝나고 addr 를 출력하지 않는다.
+# config 출력의 hci 번호는 btmgmt 5.82 에서 틀리게 나오므로 보지 않는다.
+needs_addr() {
+  run_btmgmt config 2>/dev/null | grep -q '^[[:space:]]*missing options:.*public-address'
+}
 
-if [ "$cur" != "00:00:00:00:00:00" ]; then
-  exit 0
-fi
+# 펌웨어를 올리는 동안에는 sysfs 노드가 있어도 두 조회가 모두 거부된다.
+while :; do
+  cur=$(current_addr)
+  [ -z "$cur" ] || break
+  if needs_addr; then break; fi
+  [ "$waited" -lt "$wait_sec" ] || die "cannot determine current address on hci$idx"
+  sleep 1
+  waited=$((waited + 1))
+done
 
-run_btmgmt power off >/dev/null 2>&1 || die "btmgmt power off failed on hci$idx"
+case "$cur" in
+  '') ;;
+  00:00:00:00:00:00) run_btmgmt power off >/dev/null 2>&1 || die "btmgmt power off failed on hci$idx" ;;
+  *) exit 0 ;;
+esac
 run_btmgmt public-addr "$addr" >/dev/null 2>&1 || die "btmgmt public-addr failed on hci$idx"
+# 커널이 어댑터를 다시 초기화해 등록할 때까지 최대 10초 기다린다.
+tries=0
+until [ "$(current_addr)" = "$addr" ]; do
+  [ "$tries" -lt 10 ] || die "address not confirmed on hci$idx; check controller before power on"
+  sleep 1
+  tries=$((tries + 1))
+done
 run_btmgmt power on >/dev/null 2>&1 || die "btmgmt power on failed on hci$idx"
