@@ -140,6 +140,7 @@ for j in $jobs_run; do
   if [ "$(cat "$T/$j.rc" 2>/dev/null)" = 0 ]; then
     echo "$j: $(tr -d '\r' < "$T/$j.log" | grep -E '^Ran |시험(\[.*\])? [0-9]+개|^\[' | tr '\n' ' ')"
   else
+    tr -d '\r' < "$T/$j.log" | grep -E '^(FAIL|ERROR): ' >&2 || true
     tail -60 "$T/$j.log" >&2
     fail "tests: $j"
   fi

@@ -882,6 +882,38 @@ class LteStatus(Scripts):
         # 기본 동작(인자 없음)과 종료 코드는 변하지 않는다.
         self.check(0, '모뎀: connected', '이번 부팅 모뎀 정지 오류: 0회 (최초 기동 31.0초)')
 
+    def test_save_keeps_rotated_out_events(self):
+        """RAM 저널은 오래된 줄부터 버린다. 같은 부팅에서 이미 기록한 오류를 0 으로 되돌리지 않는다."""
+        self.mock('id', 'echo 0')
+        up = '[   {}] remoteproc remoteproc0: remote processor modem is now up'
+        dog = '[   {}] qcom_q6v5_pas 4080000.remoteproc: fatal error received: DOG detects stalled initialization'
+        crash = '[   {}] remoteproc remoteproc0: crash detected in modem: type fatal error'
+
+        def save():
+            self.assertEqual(self.status('--save').returncode, 0)
+            lines = self.hist_file.read_text().splitlines()
+            self.assertEqual(len(lines), 2)
+            return lines[1].split('\t')[3:9]
+        self.klog = [up.format('32.100000'), dog.format('80.312000')]
+        self.assertEqual(save(), ['1', '80.3s', 'unconfirmed', '-', '32.1s', '0'])
+        self.klog += [crash.format('80.315000'), up.format('80.824000')]
+        want = ['1', '80.3s', '80.8s', '0.5s', '32.1s', '1']
+        self.assertEqual(save(), want)
+        # 초기 기록이 밀려난 저널, 조회 실패 모두 기존 값을 지우지 않는다.
+        self.klog = ['[ 9000.000000] usb 1-1: test']
+        self.assertEqual(save(), want)
+        self.rcs = {'journalctl': 1, 'dmesg': 1}
+        self.assertEqual(save(), want)
+        # 그 뒤의 새 오류는 마지막 시각에 반영하고 최초 기동은 유지한다.
+        self.rcs = {}
+        self.klog = [dog.format('9100.000000'), crash.format('9100.100000'), up.format('9101.000000')]
+        self.assertEqual(save(), ['1', '9100.0s', '9101.0s', '1.0s', '32.1s', '1'])
+        # 다른 부팅에는 이전 부팅 값을 옮기지 않는다.
+        self.boot_id.write_text('aaaaaaaa-1111-4222-8333-bbbbbbbbbbbb\n')
+        self.klog = [up.format('31.000000')]
+        self.assertEqual(self.status('--save').returncode, 0)
+        self.assertEqual(self.hist_file.read_text().splitlines()[2].split('\t')[3:9], ['0', '-', '-', '-', '31.0s', '0'])
+
     def test_save_permissions_errors_and_symlinks(self):
         # 잘못된 인자 조합은 64
         self.assertEqual(self.status('--save', 'extra').returncode, 64)
@@ -918,6 +950,77 @@ class LteStatus(Scripts):
         self.mock('mv', 'exit 1')
         self.assertEqual(self.status('--save').returncode, 1)
 
+    def test_save_parent_and_lock(self):
+        import os
+        self.mock('id', 'echo 0')
+        alias = MOCK / 'alias'
+        alias.symlink_to(MOCK)
+        # 직계 부모는 정상 디렉터리로 두어 stat 권한 검사와 경로 검사를 구분한다.
+        (MOCK / 'logs').mkdir()
+        original = self.f.read_text()
+        self.f.write_text(original.replace(str(self.hist_dir), str(alias / 'logs' / self.hist_dir.name)))
+        self.assertEqual(self.status('--save').returncode, 1)
+        self.assertFalse((MOCK / 'logs' / self.hist_dir.name).exists())
+        self.f.write_text(original)
+        self.hist_dir.mkdir()
+        self.hist_dir.chmod(0o777)
+        self.assertEqual(self.status('--save').returncode, 1)
+        self.hist_dir.chmod(0o755)  # powerlog와 공유
+        fd = os.open(self.hist_dir, os.O_RDONLY)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            self.assertEqual(self.status('--save').returncode, 1)
+            self.assertFalse(self.hist_file.exists())
+        finally:
+            os.close(fd)
+        self.assertEqual(self.status('--save').returncode, 0)
+
+    def test_save_byte_limit_and_rotation_failure(self):
+        self.mock('id', 'echo 0')
+        self.assertEqual(self.status('--save').returncode, 0)
+        self.assertEqual(self.hist_dir.stat().st_mode & 0o777, 0o700)
+        old = self.hist_file.read_bytes()
+        rot = self.hist_file.with_suffix('.tsv.1')
+        self.f.write_text(self.f.read_text().replace('HISTORY_MAX_BYTES=65536', f'HISTORY_MAX_BYTES={len(old)}'))
+        self.boot_id.write_text('aaaaaaaa-1111-4222-8333-bbbbbbbbbbbb\n')
+        self.assertEqual(self.status('--save').returncode, 0)
+        self.assertEqual(self.hist_file.stat().st_size, len(old))
+        self.assertEqual(rot.read_bytes(), old)
+        self.assertEqual(rot.stat().st_mode & 0o777, 0o600)
+        current = self.hist_file.read_bytes()
+        self.boot_id.write_text('bbbbbbbb-1111-4222-8333-bbbbbbbbbbbb\n')
+        self.mock('mktemp', 'exit 1')
+        self.assertEqual(self.status('--save').returncode, 1)
+        self.assertEqual((self.hist_file.read_bytes(), rot.read_bytes()), (current, old))
+        (MOCK / 'mktemp').unlink()
+        self.mock('mv', 'case "$*" in *lte-history.tsv) exit 1 ;; esac\nexec /usr/bin/mv "$@"')
+        self.assertEqual(self.status('--save').returncode, 1)
+        self.assertEqual((self.hist_file.read_bytes(), rot.read_bytes()), (current, old))
+        self.assertFalse(list(self.hist_dir.glob('.lte-history.*')))
+
+    def test_save_rejects_corrupt_history(self):
+        self.mock('id', 'echo 0')
+        self.assertEqual(self.status('--save').returncode, 0)
+        old = self.hist_file.read_bytes()
+        for extra in (b'x' * 65536, b'bad row\n', old.splitlines(True)[1].replace(b'running', b'test@example.invalid')):
+            self.hist_file.write_bytes(old + extra)
+            self.assertEqual(self.status('--save').returncode, 1)
+            self.assertEqual(self.hist_file.read_bytes(), old + extra)
+            self.assertEqual(list(self.hist_dir.iterdir()), [self.hist_file])
+        self.hist_file.write_bytes(old)
+        self.hist_file.chmod(0o644)
+        self.assertEqual(self.status('--save').returncode, 1)
+
+    def test_save_failed_copy_preserves_history(self):
+        self.mock('id', 'echo 0')
+        self.assertEqual(self.status('--save').returncode, 0)
+        old = self.hist_file.read_bytes()
+        self.boot_id.write_text('aaaaaaaa-1111-4222-8333-bbbbbbbbbbbb\n')
+        self.mock('awk', 'case "$*" in *"print }"*lte-history.tsv) exit 1 ;; esac\nexec /usr/bin/awk "$@"')
+        self.assertEqual(self.status('--save').returncode, 1)
+        self.assertEqual(self.hist_file.read_bytes(), old)
+        self.assertEqual(list(self.hist_dir.iterdir()), [self.hist_file])
+
     def test_save_rotation_and_hides_secrets(self):
         self.mock('id', 'echo 0')
         # 행 수 상한을 2로 낮춰 회전 확인
@@ -943,6 +1046,104 @@ class LteStatus(Scripts):
             self.assertNotRegex(text, r'[0-9]{5}')
         cols = self.hist_file.read_text().splitlines()[1].split('\t')
         self.assertEqual((cols[4], cols[5], cols[6], cols[12]), ('2h46m40s', '2h46m41s', '0.5s', '>9999'))
+
+    def test_saved_history_missing_and_multiboot_cap(self):
+        # 1) 파일 없음: 기본 출력·종료 코드 유지, --saved 도 종료 0
+        self.check(0, '모뎀: connected', '저장 이력: 없음')
+        p = self.status('--saved')
+        self.assertEqual((p.returncode, p.out.strip()), (0, '저장 이력: 없음'))
+        self.assertEqual(self.status('--saved', 'extra').returncode, 64)
+        # 2) 1부팅 저장 후 기본 출력과 --saved 요약 확인
+        self.mock('id', 'echo 0')
+        self.klog = [
+            '[   40.200000] remoteproc remoteproc0: remote processor modem is now up',
+            '[   80.300000] qcom_q6v5_pas 4080000.remoteproc: fatal error received: DOG detects stalled initialization',
+            '[   80.800000] remoteproc remoteproc0: remote processor modem is now up',
+        ]
+        self.rmtfs_restarts = '2'
+        self.assertEqual(self.status('--save').returncode, 0)
+        tag1 = self.hist_file.read_text().splitlines()[1].split('\t')[0]
+        row1 = f'  [이력] {tag1} | 정지 1회(80.3s->80.8s, 0.5s) | IPA 30.5s/모듈 31.7s/기동 32.1s | rmtfs 2회'
+        self.check(0, '저장 이력: 1부팅', row1)
+        p = self.status('--saved')
+        self.assertEqual(p.returncode, 0, p.out)
+        self.assertEqual(p.out.splitlines(), ['저장 이력: 1부팅', row1])
+        # 3) 7부팅 누적 시 최근 5부팅만 출력 (앞 2개는 제외)
+        tags = [tag1]
+        for n in ('2', '3', '4', '5', '6', '7'):
+            self.boot_id.write_text(f'{n*8}-{n*4}-4{n*3}-8{n*3}-{n*12}\n')
+            self.klog = [f'[   3{n}.000000] remoteproc remoteproc0: remote processor modem is now up']
+            self.rmtfs_restarts = '0'
+            self.assertEqual(self.status('--save').returncode, 0)
+            tags.append(self.hist_file.read_text().splitlines()[-1].split('\t')[0])
+        p = self.status('--saved')
+        self.assertEqual(p.returncode, 0, p.out)
+        lines = p.out.splitlines()
+        self.assertEqual(lines[0], '저장 이력: 7부팅 (최근 최대 5부팅)')
+        self.assertEqual(len(lines), 6)
+        for old_tag in tags[:2]:
+            self.assertNotIn(old_tag, p.out)
+        for recent_tag in tags[2:]:
+            self.assertIn(recent_tag, p.out)
+
+    def test_saved_history_corrupt_rows_and_secrets_hidden(self):
+        self.mock('id', 'echo 0')
+        self.assertEqual(self.status('--save').returncode, 0)
+        hdr, valid_row = self.hist_file.read_text().splitlines()
+        leak = ' '.join(SECRETS)
+        corrupt = [
+            f'b-1111-2222\t2027-01-01T12:00Z\trunning\t0\t-\t-\t-\t32.1s\t0\t30.5s\t31.7s\t32.1s\t{SECRETS[0]}',
+            f'bad-tag\t2027-01-01T12:00Z\trunning\t0\t-\t-\t-\t32.1s\t0\t30.5s\t31.7s\t32.1s\t0',
+            f'{leak}',
+            valid_row.replace('running', SECRETS[8]),
+        ]
+        self.hist_file.write_text('\n'.join([hdr, *corrupt, valid_row]) + '\n')
+        p = self.status('--saved')
+        self.assertEqual(p.returncode, 0, p.out)
+        self.assertIn('저장 이력: 1부팅 (손상 줄 4건 제외)', p.out.splitlines())
+        for s in SECRETS:
+            self.assertNotIn(s, p.out)
+        # 헤더 자체가 손상되면 --saved 는 실패(1), 기본 출력은 종료 코드 유지(0)
+        self.hist_file.write_text(f'bad-header {leak}\n{valid_row}\n')
+        p = self.status('--saved')
+        self.assertEqual((p.returncode, p.out.strip()), (1, '저장 이력: 확정할 수 없음 (헤더 형식 오류)'))
+        self.check(0, '모뎀: connected', '저장 이력: 확정할 수 없음 (헤더 형식 오류)')
+
+    def test_saved_history_permissions_and_symlinks(self):
+        self.mock('id', 'echo 0')
+        self.assertEqual(self.status('--save').returncode, 0)
+        # 일반 사용자: 0600 파일/0700 디렉터리 읽기 거부 → 기본 출력은 계속 출력·종료 코드 유지, --saved 는 1
+        self.mock('id', 'echo 1000')
+        p = self.check(0, '모뎀: connected', '저장 이력: 확정할 수 없음 (읽기 권한 없음)')
+        self.assertNotIn('확인 불가', p.out)
+        p_saved = self.status('--saved')
+        self.assertEqual((p_saved.returncode, p_saved.out.strip()), (1, '저장 이력: 확정할 수 없음 (읽기 권한 없음)'))
+        # 디렉터리 0755여도 0600 파일은 일반 사용자 거부
+        self.hist_dir.chmod(0o755)
+        self.assertEqual(self.status('--saved').returncode, 1)
+        self.check(0, '저장 이력: 확정할 수 없음 (읽기 권한 없음)')
+        # 미연결 상태에서도 권한 거부 때문에 종료 코드가 2로 바뀌지 않음(1 유지)
+        self.devices[1] = 'qrtr0:gsm:disconnected'
+        self.check(1, '저장 이력: 확정할 수 없음 (읽기 권한 없음)', '결과: LTE 데이터 연결 안 됨')
+        self.devices[1] = 'qrtr0:gsm:connected'
+        # root 권한으로 비정상 모드(0644)·심볼릭 링크 거부 확인
+        self.mock('id', 'echo 0')
+        self.hist_file.chmod(0o644)
+        self.assertEqual(self.status('--saved').returncode, 1)
+        self.check(0, '저장 이력: 확정할 수 없음 (권한·소유자 오류)')
+        self.hist_file.chmod(0o600)
+        outside = MOCK / 'outside-saved'
+        outside.write_text(self.hist_file.read_text())
+        outside.chmod(0o600)
+        self.hist_file.unlink()
+        self.hist_file.symlink_to(outside)
+        self.assertEqual(self.status('--saved').returncode, 1)
+        self.check(0, '저장 이력: 확정할 수 없음 (경로 오류)')
+        self.hist_file.unlink()
+        self.hist_dir.rmdir()
+        self.hist_dir.symlink_to(MOCK)
+        self.assertEqual(self.status('--saved').returncode, 1)
+        self.check(0, '저장 이력: 확정할 수 없음 (경로 오류)')
 
 
 class BtAddr(Scripts):

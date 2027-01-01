@@ -1187,6 +1187,11 @@ class Verify(Base):
             'Timer': {'OnBootSec': '2min', 'OnUnitActiveSec': '15min', 'AccuracySec': '1min'},
             'Install': {'WantedBy': 'timers.target'}})
         link = R / LTE_HIST_LINK
+        moved = link.parent.rename(link.parent.with_name('moved-wants'))
+        link.parent.symlink_to(moved)
+        self.assertFails(run(verify))
+        link.parent.unlink()
+        moved.rename(link.parent)
         link.unlink()
         self.assertFails(run(verify))
         link.symlink_to('/etc/systemd/system/gbgo-lte-history.service')

@@ -2,7 +2,7 @@
 # gbgo: LTE 상태 요약 (읽기만 한다. 접속·잠금 해제·설정 변경은 하지 않음)
 # IMEI·ICCID·IMSI·전화번호·APN 이 섞이는 명령 원문과 오류문은 출력하지 않는다. 미리 정한 항목만 읽어
 # 아는 상태 말과 숫자만 내보낸다. IP·DNS 주소와 다른 장치 이름도 개수나 유무로만 적는다.
-# 종료 코드: 0 = 데이터 연결됨(또는 --save 성공), 1 = 모두 읽었고 연결 안 됨(또는 --save 실패), 2 = 확인하지 못한 항목 있음, 64 = 잘못된 인자
+# 종료 코드: 0 = 데이터 연결됨(--save/--saved 성공), 1 = 모두 읽었고 연결 안 됨(--save/--saved 실패), 2 = 확인하지 못한 항목 있음, 64 = 잘못된 인자
 set -u
 export LC_ALL=C
 
@@ -10,7 +10,8 @@ mode=show
 case "$#:${1:-}" in
   0:) ;;
   1:--save) mode=save ;;
-  1:-h|1:--help) echo "사용: gbgo-lte-status [--save]  (종료 코드 0=연결됨/저장 성공 1=연결 안 됨/저장 실패 2=확인 불가)"; exit 0 ;;
+  1:--saved) mode=saved ;;
+  1:-h|1:--help) echo "사용: gbgo-lte-status [--save | --saved]  (종료 코드 0=연결됨/성공 1=연결 안 됨/실패 2=확인 불가)"; exit 0 ;;
   *) echo "지원하지 않는 인자. 도움말: gbgo-lte-status --help" >&2; exit 64 ;;
 esac
 
@@ -22,6 +23,8 @@ HISTORY_DIR=/var/log/gbgo
 HISTORY_FILE=/var/log/gbgo/lte-history.tsv
 HISTORY_MAX_ROWS=200
 HISTORY_MAX_BYTES=65536
+HISTORY_SHOW_MAX=5
+HISTORY_HDR=$(printf 'boot_tag\tupdated\trproc\tstall_cnt\tlast_stall\tlast_recover\trecover_dt\tfirst_up\tcrash_cnt\tipa_ts\tpas_ts\tmodem_ts\trmtfs_restarts')
 unread=0
 off=0
 unread() { echo "확인 불가: $*"; unread=1; }
@@ -247,9 +250,7 @@ derive_boot_tag() {
   printf 'b-%s-%s\n' "$h1" "$h2"
 }
 
-save_history() {
-  [ "$(id -u)" = 0 ] || { echo "gbgo-lte-status: --save 는 root 권한이 필요함" >&2; return 1; }
-  boot_tag=$(derive_boot_tag) || { echo "gbgo-lte-status: boot_id 를 읽지 못함" >&2; return 1; }
+collect_row() {
   updated=$(date -u +%Y-%m-%dT%H:%MZ 2>/dev/null) || updated=unknown
   case "$updated" in
     [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]Z) ;;
@@ -310,58 +311,230 @@ save_history() {
     rmtfs_col=$(fmt_count_tsv "$rmtfs_nr") || rmtfs_col=unknown
   fi
 
-  HDR=$(printf 'boot_tag\tupdated\trproc\tstall_cnt\tlast_stall\tlast_recover\trecover_dt\tfirst_up\tcrash_cnt\tipa_ts\tpas_ts\tmodem_ts\trmtfs_restarts')
+  HDR=$HISTORY_HDR
   ROW=$(printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s' \
     "$boot_tag" "$updated" "$rproc" "$stall_col" "$last_s_col" "$last_r_col" "$dt_col" \
     "$first_u_col" "$crash_col" "$ipa_col" "$pas_col" "$mod_col" "$rmtfs_col")
+}
 
+write_history() {
+  # powerlog와 디렉터리를 공유한다. 기존 0755는 유지하고 새로 만들 때만 0700.
   umask 077
-  [ ! -L "$HISTORY_DIR" ] || { echo "gbgo-lte-status: 이력 디렉터리가 심볼릭 링크임" >&2; return 1; }
-  [ ! -e "$HISTORY_DIR" ] || [ -d "$HISTORY_DIR" ] || { echo "gbgo-lte-status: 이력 경로가 디렉터리가 아님" >&2; return 1; }
-  mkdir -p "$HISTORY_DIR" 2>/dev/null || { echo "gbgo-lte-status: 이력 디렉터리 생성 실패" >&2; return 1; }
-  [ ! -L "$HISTORY_FILE" ] && [ ! -L "$HISTORY_FILE.1" ] || { echo "gbgo-lte-status: 이력 파일이 심볼릭 링크임" >&2; return 1; }
-  [ ! -e "$HISTORY_FILE" ] || [ -f "$HISTORY_FILE" ] || { echo "gbgo-lte-status: 이력 파일이 일반 파일이 아님" >&2; return 1; }
+  [ "$(realpath -m "$HISTORY_DIR")" = "$HISTORY_DIR" ] || return 1
+  for dir in "${HISTORY_DIR%/*}" "$HISTORY_DIR"; do
+    if [ "$dir" = "$HISTORY_DIR" ]; then mkdir -p "$dir" || return 1; fi
+    case "$(stat -c '%u:%a' "$dir")" in 0:7[0145][0145]) ;; *) return 1 ;; esac
+  done
+  # 파일은 rename으로 바뀌므로 디렉터리 inode에 잠근다.
+  exec 9< "$HISTORY_DIR"
+  flock -n 9 || return 1
+  collect_row || return 1
+  for file in "$HISTORY_FILE" "$HISTORY_FILE.1"; do
+    [ ! -L "$file" ] || return 1
+    [ -e "$file" ] || continue
+    [ -f "$file" ] && [ "$(stat -c '%u:%g:%a:%h' "$file")" = 0:0:600:1 ] || return 1
+    [ "$(stat -c %s "$file")" -le "$HISTORY_MAX_BYTES" ] || return 1
+    # 손상되거나 다른 형식인 파일을 새 이력에 복사하거나 회전하지 않는다.
+    awk -F'\t' -v hdr="$HDR" -v max="$HISTORY_MAX_ROWS" '
+      NR == 1 { if ($0 != hdr) exit 1; next }
+      NF != 13 || NR > max + 1 || /[0-9][0-9][0-9][0-9][0-9]/ { exit 1 }
+      length($1) != 11 || $1 !~ /^b-[0-9a-f]+-[0-9a-f]+$/ { exit 1 }
+      $2 != "unknown" && $2 !~ /^[0-9]+-[0-9]+-[0-9]+T[0-9]+:[0-9]+Z$/ { exit 1 }
+      $3 !~ /^(running|offline|suspended|crashed|invalid|attached|detached|deleted|none|unknown)$/ { exit 1 }
+      { for (i = 4; i <= NF; i++) {
+          if ($i == "unknown") continue
+          if (i == 4 || i == 9 || i == 13) {
+            if ($i !~ /^([0-9]+|>9999)$/) exit 1
+          } else if ($i !~ /^(-|unconfirmed|[0-9]+\.[0-9]s|[0-9]+h[0-9]+m[0-9]+s|[0-9]+d[0-9]+h|>9999d)$/) exit 1
+      } }
+      END { if (!NR) exit 1 }
+    ' "$file" || return 1
+  done
 
-  rotate=0
+  tmp= archive= backup=
+  trap 'rm -f -- "$tmp" "$archive" "$backup"' EXIT
+  trap 'exit 1' HUP INT TERM
+  tmp=$(mktemp "$HISTORY_DIR/.lte-history.XXXXXX") || return 1
+  printf '%s\n' "$HDR" > "$tmp" || return 1
   if [ -f "$HISTORY_FILE" ]; then
-    cur_hdr=$(head -n 1 "$HISTORY_FILE" 2>/dev/null) || cur_hdr=
-    sz=$(stat -c %s "$HISTORY_FILE" 2>/dev/null) || sz=0
-    if [ "$cur_hdr" != "$HDR" ] || [ "$sz" -gt "$HISTORY_MAX_BYTES" ]; then
-      rotate=1
-    else
-      rcnt=$(awk -F'\t' -v tag="$boot_tag" '
-        NR == 1 { next }
-        $1 == tag { has = 1; next }
-        NF > 0 { n++ }
-        END { printf "%d %d\n", n + 0, has + 0 }
-      ' "$HISTORY_FILE" 2>/dev/null) || rcnt="0 0"
-      set -- $rcnt
-      if [ "$2" = 0 ] && [ "$1" -ge "$HISTORY_MAX_ROWS" ]; then
-        rotate=1
-      fi
-    fi
-    if [ "$rotate" = 1 ]; then
-      mv -fT "$HISTORY_FILE" "$HISTORY_FILE.1" 2>/dev/null || { echo "gbgo-lte-status: 이력 회전 실패" >&2; return 1; }
+    # RAM 저널은 오래된 줄부터 버린다. 같은 부팅에서 이미 기록한 횟수·시각이 사라지면 기존 값을 유지한다.
+    ROW=$(awk -F'\t' -v tag="$boot_tag" -v row="$ROW" '
+      NR > 1 && $1 == tag { old = $0 }
+      END {
+        n = split(row, c, "\t")
+        if (old != "") {
+          split(old, o, "\t")
+          for (i = 4; i <= 9; i += 5)
+            if (c[i] == "unknown" || o[i] ~ /^>/ || (c[i] !~ /^>/ && o[i] != "unknown" && o[i] + 0 > c[i] + 0)) c[i] = o[i]
+          if (c[5] == "unknown" || (c[5] == "-" && o[5] ~ /^[>0-9]/)) for (i = 5; i <= 7; i++) c[i] = o[i]
+          if (c[8] == "unknown" || o[8] ~ /^[>0-9]/) c[8] = o[8]
+        }
+        for (i = 1; i <= n; i++) printf "%s%s", c[i], (i < n ? "\t" : "\n")
+      }
+    ' "$HISTORY_FILE") || return 1
+    awk -F'\t' -v tag="$boot_tag" 'NR > 1 && NF > 0 && $1 != tag { print }' "$HISTORY_FILE" >> "$tmp" || return 1
+    # 헤더 한 줄을 포함한 현재 줄 수는 새 행 추가 후의 데이터 행 수다.
+    rows=$(wc -l < "$tmp") || return 1
+    bytes=$(stat -c %s "$tmp") || return 1
+    [ "$bytes" -le "$HISTORY_MAX_BYTES" ] || return 1
+    if [ "$rows" -gt "$HISTORY_MAX_ROWS" ] || [ "$((bytes + ${#ROW} + 1))" -gt "$HISTORY_MAX_BYTES" ]; then
+      archive=$tmp
+      tmp=$(mktemp "$HISTORY_DIR/.lte-history.XXXXXX") || return 1
+      printf '%s\n' "$HDR" > "$tmp" || return 1
     fi
   fi
-
-  tmp=$(mktemp "$HISTORY_DIR/.lte-history.XXXXXX" 2>/dev/null) || { echo "gbgo-lte-status: 임시 파일 생성 실패" >&2; return 1; }
-  {
-    printf '%s\n' "$HDR"
-    if [ -f "$HISTORY_FILE" ]; then
-      awk -F'\t' -v tag="$boot_tag" 'NR > 1 && NF > 0 && $1 != tag { print }' "$HISTORY_FILE"
+  printf '%s\n' "$ROW" >> "$tmp" || return 1
+  chmod 600 "$tmp" || return 1
+  [ "$(stat -c %s "$tmp")" -le "$HISTORY_MAX_BYTES" ] || return 1
+  if [ -n "$archive" ]; then
+    # 두 rename은 별개다. 마지막 교체가 실패하면 이전 회전본도 복구한다.
+    if [ -f "$HISTORY_FILE.1" ]; then
+      backup=$(mktemp "$HISTORY_DIR/.lte-history.XXXXXX") || return 1
+      cp -T "$HISTORY_FILE.1" "$backup" || return 1
     fi
-    printf '%s\n' "$ROW"
-  } > "$tmp" 2>/dev/null && chmod 600 "$tmp" 2>/dev/null && mv -fT "$tmp" "$HISTORY_FILE" 2>/dev/null || {
-    rm -f "$tmp" 2>/dev/null
-    echo "gbgo-lte-status: 이력 파일 저장 실패" >&2
+    mv -fT "$archive" "$HISTORY_FILE.1" || return 1
+  fi
+  if ! mv -fT "$tmp" "$HISTORY_FILE"; then
+    if [ -n "$backup" ]; then
+      mv -fT "$backup" "$HISTORY_FILE.1" || backup=
+    elif [ -n "$archive" ]; then
+      rm -f "$HISTORY_FILE.1"
+    fi
     return 1
-  }
-  return 0
+  fi
 }
+
+save_history() (
+  [ "$(id -u)" = 0 ] || { echo "gbgo-lte-status: --save 는 root 권한이 필요함" >&2; return 1; }
+  boot_tag=$(derive_boot_tag) || { echo "gbgo-lte-status: boot_id 를 읽지 못함" >&2; return 1; }
+  write_history 2>/dev/null || { echo "gbgo-lte-status: 이력 파일 저장 실패" >&2; return 1; }
+)
 
 if [ "$mode" = save ]; then
   save_history
+  exit $?
+fi
+
+# 저장된 다중 부팅 이력 요약(읽기 전용, 원문·식별자·5자리 숫자 미출력, 기본 종료 코드 0/1/2 불변)
+saved_history() {
+  if [ -L "$HISTORY_DIR" ]; then
+    echo "저장 이력: 확정할 수 없음 (경로 오류)"
+    return 1
+  fi
+  if [ -d "$HISTORY_DIR" ]; then
+    if command -v realpath >/dev/null 2>&1; then
+      [ "$(realpath -e "$HISTORY_DIR" 2>/dev/null)" = "$HISTORY_DIR" ] || {
+        echo "저장 이력: 확정할 수 없음 (경로 오류)"
+        return 1
+      }
+    fi
+    uid=$(id -u 2>/dev/null) || uid=1
+    dmode=$(stat -c '%u:%a' "$HISTORY_DIR" 2>/dev/null) || dmode=
+    if [ ! -x "$HISTORY_DIR" ] || { [ "$dmode" = 0:700 ] && [ "$uid" != 0 ]; }; then
+      echo "저장 이력: 확정할 수 없음 (읽기 권한 없음)"
+      return 1
+    fi
+  fi
+  if [ -L "$HISTORY_FILE" ]; then
+    echo "저장 이력: 확정할 수 없음 (경로 오류)"
+    return 1
+  fi
+  if [ ! -e "$HISTORY_FILE" ]; then
+    echo "저장 이력: 없음"
+    return 0
+  fi
+  if [ ! -f "$HISTORY_FILE" ]; then
+    echo "저장 이력: 확정할 수 없음 (파일 형식 오류)"
+    return 1
+  fi
+  command -v stat >/dev/null 2>&1 || {
+    echo "저장 이력: 확정할 수 없음 (도구 없음)"
+    return 1
+  }
+  uid=$(id -u 2>/dev/null) || uid=1
+  fstat=$(stat -c '%u:%g:%a:%h' "$HISTORY_FILE" 2>/dev/null) || fstat=
+  if [ ! -r "$HISTORY_FILE" ] || { [ "$fstat" = 0:0:600:1 ] && [ "$uid" != 0 ]; }; then
+    echo "저장 이력: 확정할 수 없음 (읽기 권한 없음)"
+    return 1
+  fi
+  if [ "$fstat" != 0:0:600:1 ]; then
+    echo "저장 이력: 확정할 수 없음 (권한·소유자 오류)"
+    return 1
+  fi
+  sz=$(stat -c %s "$HISTORY_FILE" 2>/dev/null) || sz=
+  if ! number "$sz" || [ "$sz" -gt "$HISTORY_MAX_BYTES" ]; then
+    echo "저장 이력: 확정할 수 없음 (파일 크기 초과)"
+    return 1
+  fi
+  if ! awk -F'\t' -v hdr="$HISTORY_HDR" -v max_show="$HISTORY_SHOW_MAX" '
+    function ok_rproc(v) {
+      return (v == "running" || v == "offline" || v == "suspended" || v == "crashed" || \
+              v == "invalid" || v == "attached" || v == "detached" || v == "deleted" || \
+              v == "none" || v == "unknown")
+    }
+    function ok_cnt(v) {
+      return (v == "unknown" || v == ">9999" || (v ~ /^[0-9]+$/ && length(v) <= 4))
+    }
+    function ok_ts(v, allow_unconf) {
+      if (v == "unknown" || v == "-") return 1
+      if (allow_unconf && v == "unconfirmed") return 1
+      return (v ~ /^([0-9]+\.[0-9]s|[0-9]+h[0-9]+m[0-9]+s|[0-9]+d[0-9]+h|>9999d)$/)
+    }
+    function fmt_cnt_k(v) {
+      return (v == ">9999" ? "9999회 초과" : v "회")
+    }
+    NR == 1 {
+      if ($0 != hdr) { bad_hdr = 1; exit 2 }
+      got_hdr = 1
+      next
+    }
+    {
+      if (NF != 13 || /[0-9][0-9][0-9][0-9][0-9]/) { bad++; next }
+      if (length($1) != 11 || $1 !~ /^b-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]$/) { bad++; next }
+      if ($2 != "unknown" && $2 !~ /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]Z$/) { bad++; next }
+      if (!ok_rproc($3)) { bad++; next }
+      if (!ok_cnt($4) || !ok_cnt($9) || !ok_cnt($13)) { bad++; next }
+      if (!ok_ts($5, 0) || !ok_ts($6, 1) || !ok_ts($7, 0) || !ok_ts($8, 0) || !ok_ts($10, 0) || !ok_ts($11, 0) || !ok_ts($12, 0)) { bad++; next }
+      vc++
+      tag[vc] = $1; st[vc] = $4; ls[vc] = $5; lr[vc] = $6; dt[vc] = $7; fu[vc] = $8
+      ipa[vc] = $10; pas[vc] = $11; mod[vc] = $12; rm[vc] = $13
+    }
+    END {
+      if (bad_hdr || !got_hdr) exit 2
+      bad_s = (bad > 9999 ? "9999건 초과" : bad "건")
+      vc_s = (vc > 9999 ? "9999부팅 초과" : vc "부팅")
+      if (vc == 0) {
+        if (bad > 0) printf "저장 이력: 유효한 기록 없음 (손상 줄 %s 제외)\n", bad_s
+        else print "저장 이력: 없음"
+        exit 0
+      }
+      note = ""
+      if (bad > 0) note = "손상 줄 " bad_s " 제외"
+      if (vc > max_show) note = (note != "" ? note ", " : "") "최근 최대 " max_show "부팅"
+      if (note != "") printf "저장 이력: %s (%s)\n", vc_s, note
+      else printf "저장 이력: %s\n", vc_s
+      start = (vc > max_show ? vc - max_show + 1 : 1)
+      for (i = start; i <= vc; i++) {
+        if (st[i] == "unknown") seg1 = "정지 불명"
+        else if (st[i] == "0") seg1 = "정지 0회" (fu[i] != "-" && fu[i] != "unknown" ? "(최초 " fu[i] ")" : "")
+        else if (lr[i] != "-" && lr[i] != "unconfirmed" && lr[i] != "unknown")
+          seg1 = "정지 " fmt_cnt_k(st[i]) "(" ls[i] "->" lr[i] ", " dt[i] ")"
+        else seg1 = "정지 " fmt_cnt_k(st[i]) "(" ls[i] ", 복구 미확인)"
+        if (ipa[i] == "unknown" && pas[i] == "unknown" && mod[i] == "unknown") seg2 = "단계 불명"
+        else seg2 = "IPA " ipa[i] "/모듈 " pas[i] "/기동 " mod[i]
+        seg3 = (rm[i] == "unknown" ? "rmtfs 불명" : "rmtfs " fmt_cnt_k(rm[i]))
+        printf "  [이력] %s | %s | %s | %s\n", tag[i], seg1, seg2, seg3
+      }
+    }
+  ' "$HISTORY_FILE" 2>/dev/null; then
+    echo "저장 이력: 확정할 수 없음 (헤더 형식 오류)"
+    return 1
+  fi
+  return 0
+}
+
+if [ "$mode" = saved ]; then
+  saved_history
   exit $?
 fi
 
@@ -555,6 +728,7 @@ if [ -n "$iface" ]; then
 fi
 
 boot_history
+saved_history || true
 
 if [ "$unread" = 1 ]; then echo "결과: 확인하지 못한 항목이 있음"; exit 2; fi
 if [ "$off" = 1 ]; then echo "결과: LTE 데이터 연결 안 됨"; exit 1; fi
