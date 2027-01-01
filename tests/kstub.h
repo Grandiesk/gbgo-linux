@@ -28,6 +28,8 @@ typedef uint16_t u16;
 #define msecs_to_jiffies(ms) (ms)
 #define msleep(ms) ((void)(ms))
 #define udelay(us) ((void)(us))
+static unsigned long slept_us __attribute__((unused));
+#define usleep_range(lo, hi) ((void)(hi), slept_us += (lo))
 #define IS_ERR(p) ((uintptr_t)(p) >= (uintptr_t)-4095)
 #define PTR_ERR(p) ((int)(intptr_t)(p))
 #define ERR_PTR(e) ((void *)(intptr_t)(e))
@@ -85,11 +87,14 @@ struct delayed_work { struct work_struct work; void (*fn)(struct work_struct *);
 #define to_delayed_work(w) container_of(w, struct delayed_work, work)
 #define INIT_DELAYED_WORK(w, f) ((w)->fn = (f))
 static int schedules;
+static unsigned long work_delay;
 static bool work_pending;
 static void schedule_delayed_work(struct delayed_work *w, unsigned long delay)
 {
-	(void)delay;
 	assert(w->fn);
+	if (w->pending)
+		return;
+	work_delay = delay;
 	w->pending = work_pending = true;
 	schedules++;
 }

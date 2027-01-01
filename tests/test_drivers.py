@@ -42,9 +42,10 @@ class Drivers(unittest.TestCase):
                 else:
                     self.assertNotIn('cannot stop charging', out)
 
-    def test_s2mm005_remove(self):
+    def test_s2mm005(self):
         exe = build('s2mm005_test', 's2mm005/s2mm005_pd.c')
-        for c, ro in (('irq', 0), ('irq-param-off', 0), ('irq-fails', 1), ('irq-none', 1), ('poll', 1)):
+        for c, ro in (('wake', 0), ('probe-error', 0), ('irq', 0), ('irq-param-off', 0),
+                      ('irq-fails', 1), ('irq-none', 1), ('poll', 1)):
             with self.subTest(f's2mm005_test {c}'):
                 out = self.run_case(exe, 's2mm005_test', c)
                 self.assertIn(f'ro={ro})', out)

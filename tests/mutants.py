@@ -60,6 +60,12 @@ MUTANTS = [
     ('검증에 실패한 백업을 지우기 근거로 인정', COMMON, 'catch { Write-Warning "쓸 수 없는 백업: $_"; continue }', '''catch { $sums = @{}; foreach ($l in Get-Content "$($b.Dir)\\SHA256SUMS") { $sums[$l.Substring(66)] = $l.Substring(0, 64) } }''', 'setup-broken', '깨진 백업(vmlinuz-*)은 지우기 근거가 아님'),
     ('되돌린 쌍 재확인 생략', RESTORE, "if ((Get-EspState $entry).State -ne 'linux' -or -not (Test-EspLoader $entry.Path)) {", 'if ($false) {', 'setup-broken', '손상되면 1회 부팅을 걸지 않음'),
     # 드라이버와 전원 기록
+    ('IRQ 복구 작업이 한 번만 실행됨', S2, 'if (!ok || !chip->irq_requested)\n\t\ts2mm005_schedule(chip);\n}', 'if (!chip->irq_requested || (ok && false))\n\t\ts2mm005_schedule(chip);\n}', 'drivers', 's2mm005_test wake'),
+    ('첫 a3 응답을 연결로 채택', S2, 's[0] == 0xa3 || s[0] == 0', 's[0] == 0', 'drivers', 's2mm005_test wake'),
+    ('첫 0 응답을 분리로 채택', S2, 's[0] == 0xa3 || s[0] == 0', 's[0] == 0xa3', 'drivers', 's2mm005_test wake'),
+    ('재읽기한 과도기 응답 채택', S2, '    s2mm005_transient(s))', '    false)', 'drivers', 's2mm005_test wake'),
+    ('깨어나기를 기다리지 않고 재읽기', S2, '		usleep_range(10000, 12000);\n', '', 'drivers', 's2mm005_test wake'),
+    ('IRQ 에서 놓친 상태를 다시 읽지 않음', S2, '	if (!s2mm005_update_locked(chip))\n		s2mm005_schedule(chip);\n	s2mm005_lpm_wake', '	s2mm005_update_locked(chip);\n	s2mm005_lpm_wake', 'drivers', 's2mm005_test wake'),
     ('워치독 쓰기 실패 무시', BQ, '	if (ret)\n		return dev_err_probe(dev, ret, "cannot set watchdog to 175 s\\n");\n', '', 'drivers', 'bq25710_test write'),
     ('워치독 되읽기 대조 생략', BQ, 'return dev_err_probe(dev, -EIO, "watchdog not set to 175 s\\n");', 'return 0;', 'drivers', 'bq25710_test stuck'),
     ('워치독 실패 뒤 충전을 멈추지 않음', BQ, 'if (bq_stop(bq))\n			dev_err', 'if (0)\n			dev_err', 'drivers', 'bq25710_test read'),

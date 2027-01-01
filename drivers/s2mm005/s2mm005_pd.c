@@ -121,7 +121,14 @@ static void s2mm005_lpm_wake(struct s2mm005 *chip)
 	udelay(20);
 }
 
-static void s2mm005_update_locked(struct s2mm005 *chip)
+/* Observed after idle. A 10 ms delay helped, but wake time is not known. */
+static bool s2mm005_transient(const u8 *s)
+{
+	return (s[0] == 0xa3 || s[0] == 0) && !s[1] && !s[2] && !s[3];
+}
+
+/* Returns false, keeping the last state, if the chip gave no usable state. */
+static bool s2mm005_update_locked(struct s2mm005 *chip)
 {
 	u8 s[4] = {};
 	u8 cc1, cc2, b3;
@@ -133,7 +140,13 @@ static void s2mm005_update_locked(struct s2mm005 *chip)
 
 	s2mm005_lpm_wake(chip);
 	if (s2mm005_read_block(chip, S2MM005_REG_STATE, s, sizeof(s)))
-		return;
+		return false;
+	if (s2mm005_transient(s)) {
+		usleep_range(10000, 12000);
+		if (s2mm005_read_block(chip, S2MM005_REG_STATE, s, sizeof(s)) ||
+		    s2mm005_transient(s))
+			return false;
+	}
 
 	memcpy(chip->raw_state, s, sizeof(s));
 	cc1 = s[1] & S2MM005_CC1_MASK;
@@ -209,18 +222,27 @@ static void s2mm005_update_locked(struct s2mm005 *chip)
 			 attached, orient, dfp, src, cc1, cc2, s[2],
 			 s[0], s[1], s[2], s[3]);
 	}
+	return true;
+}
+
+static void s2mm005_schedule(struct s2mm005 *chip)
+{
+	schedule_delayed_work(&chip->work,
+			      msecs_to_jiffies(clamp(poll_ms, 1000U, 30000U)));
 }
 
 static void s2mm005_work(struct work_struct *w)
 {
 	struct s2mm005 *chip = container_of(to_delayed_work(w), struct s2mm005, work);
+	bool ok;
 
 	mutex_lock(&chip->lock);
-	s2mm005_update_locked(chip);
+	ok = s2mm005_update_locked(chip);
 	mutex_unlock(&chip->lock);
 
-	schedule_delayed_work(&chip->work,
-			      msecs_to_jiffies(clamp(poll_ms, 1000U, 30000U)));
+	/* In IRQ mode this only runs until a missed state has been read. */
+	if (!ok || !chip->irq_requested)
+		s2mm005_schedule(chip);
 }
 
 static irqreturn_t s2mm005_irq_thread(int irq, void *data)
@@ -228,7 +250,9 @@ static irqreturn_t s2mm005_irq_thread(int irq, void *data)
 	struct s2mm005 *chip = data;
 
 	mutex_lock(&chip->lock);
-	s2mm005_update_locked(chip);
+	/* The interrupt is cleared below, so a missed state must be read later. */
+	if (!s2mm005_update_locked(chip))
+		s2mm005_schedule(chip);
 	s2mm005_lpm_wake(chip);
 	s2mm005_write_u8(chip, S2MM005_REG_CMD, 0x01);
 	mutex_unlock(&chip->lock);
@@ -272,6 +296,7 @@ static int s2mm005_probe(struct i2c_client *client)
 	struct typec_capability cap = {};
 	struct fwnode_handle *conn;
 	struct s2mm005 *chip;
+	bool ok;
 	int ret;
 
 	if (!i2c_check_functionality(client->adapter, I2C_FUNC_I2C))
@@ -337,14 +362,16 @@ static int s2mm005_probe(struct i2c_client *client)
 	}
 
 	if (use_irq && client->irq > 0) {
+		/* The handler can queue recovery work before request returns. */
+		chip->irq_requested = true;
 		ret = devm_request_threaded_irq(dev, client->irq, NULL,
 						s2mm005_irq_thread,
 						IRQF_TRIGGER_LOW | IRQF_ONESHOT,
 						dev_name(dev), chip);
-		if (!ret)
-			chip->irq_requested = true;
-		else
+		if (ret) {
+			chip->irq_requested = false;
 			dev_warn(dev, "IRQ request failed (%d), using polling\n", ret);
+		}
 	}
 
 	dev_info(dev, "Samsung S2MM005 FW %02x.%02x.%02x.%02x ready (irq=%d, poll=%u ms, ro=%d)\n",
@@ -352,12 +379,11 @@ static int s2mm005_probe(struct i2c_client *client)
 		 chip->irq_requested, clamp(poll_ms, 1000U, 30000U), !chip->irq_requested && !control_vbus);
 
 	mutex_lock(&chip->lock);
-	s2mm005_update_locked(chip);
+	ok = s2mm005_update_locked(chip);
 	mutex_unlock(&chip->lock);
 
-	if (!chip->irq_requested)
-		schedule_delayed_work(&chip->work,
-				      msecs_to_jiffies(clamp(poll_ms, 1000U, 30000U)));
+	if (!ok || !chip->irq_requested)
+		s2mm005_schedule(chip);
 	return 0;
 }
 

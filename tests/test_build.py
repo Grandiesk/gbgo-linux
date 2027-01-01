@@ -1,5 +1,5 @@
 """이미지 빌드 단계: 잔류 마운트와 실패 전달."""
-import hashlib, subprocess, unittest
+import hashlib, shlex, subprocess, unittest
 from pathlib import Path
 import hostns
 from hostns import B, KV1, KV2, MOCK, R, SRC, make_rootfs, mount_tmpfs, mounts, run
@@ -307,6 +307,34 @@ cd /root/gbgo-build && sha256sum gbgo-live.img > /opt/gbgo-remote/out/gbgo-live.
                 write_exe(MOCK / 'gzip', f'#!/bin/sh\ncase "$1" in -1) {body};; *) exec /usr/bin/gzip "$@";; esac\n')
                 self.assertFails(run(LB / 'rebuild-all.sh'))
                 self.assertEqual((OUT / 'gbgo-live.img.gz').read_text(), 'previous', '이전 압축본이 망가짐')
+
+
+class Crd(Base):
+    def test_session_args(self):
+        # Replace only the two absolute host paths in the isolated source copy.
+        crd = LB / 'files/gbgo-crd'
+        browser = MOCK / 'gbgo-browser'
+        crd.write_text(crd.read_text().replace('/run/gbgo-preload.done', str(crd))
+                       .replace('/usr/local/bin/gbgo-browser', str(browser)))
+        for exe in (browser, MOCK / 'labwc'):
+            write_exe(exe, r"""#!/bin/sh
+printf '%s\0' "$0" "$@"
+""")
+        rc = MOCK / 'custom config.xml'
+        args = ['--name=a b', '', "a'b", '$HOME; echo bad', '*', '한글\n']
+        expected = [str(browser), '--start-maximized', '--app=https://remotedesktop.google.com/access', *args]
+        env = {'GBGO_CRD_LABWC_RC': str(rc)}
+        self.assertFails(run(crd, *args, env=env))
+        desk = run(crd, *args, env={**env, 'WAYLAND_DISPLAY': 'wayland-0'})
+        self.assertOk(desk)
+        self.assertEqual(desk.out.split('\0'), [*expected, ''])
+        rc.write_bytes((LB / 'files/gbgo-crd-labwc.xml').read_bytes())
+        cui = run(crd, *args, env=env)
+        self.assertOk(cui)
+        argv = cui.out.split('\0')
+        self.assertEqual(argv[:4], [str(MOCK / 'labwc'), '-c', str(rc), '-S'])
+        self.assertEqual(argv[5:], [''])
+        self.assertEqual(shlex.split(argv[4]), expected)
 
 
 class Verify(Base):

@@ -1,9 +1,9 @@
 #!/bin/sh
-# 터미널에서 명령 한 줄(crd)로 Chrome Remote Desktop 웹 클라이언트를 RAM 프로필 기반 전체화면으로 즉시 실행
-# 창을 닫으면 로그인 세션만 보존한 뒤 labwc 까지 완전히 종료하여 곧바로 터미널로 복귀한다.
+# CUI에서 시작한 경우에만 브라우저가 끝날 때 전용 labwc 세션도 종료한다.
 set -eu
 
 CRD_URL="https://remotedesktop.google.com/access"
+CRD_LABWC_RC="${GBGO_CRD_LABWC_RC:-/usr/local/share/gbgo/labwc-crd.xml}"
 
 if [ ! -f /run/gbgo-preload.done ]; then
   printf 'Chrome Remote Desktop 메모리 적재 중...'
@@ -14,9 +14,16 @@ if [ ! -f /run/gbgo-preload.done ]; then
   printf ' 완료\n'
 fi
 
+set -- /usr/local/bin/gbgo-browser --start-maximized --app="$CRD_URL" "$@"
 if [ -n "${WAYLAND_DISPLAY:-}" ]; then
-  exec /usr/local/bin/gbgo-browser --start-maximized --app="$CRD_URL" "$@"
+  exec "$@"
 fi
 
 export XDG_SESSION_TYPE=wayland
-exec labwc -s "sh -c '/usr/local/bin/gbgo-browser --start-maximized --app=$CRD_URL $*; labwc -e'"
+if [ ! -f "$CRD_LABWC_RC" ] || [ ! -r "$CRD_LABWC_RC" ]; then
+  echo "CRD labwc 설정을 읽을 수 없습니다: $CRD_LABWC_RC" >&2
+  exit 1
+fi
+# labwc 0.8.3 parses -S with g_shell_parse_argv and exits with the client.
+session=$(python3 -c 'import shlex, sys; print(shlex.join(sys.argv[1:]))' "$@")
+exec labwc -c "$CRD_LABWC_RC" -S "$session"

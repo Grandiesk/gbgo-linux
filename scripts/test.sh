@@ -12,7 +12,7 @@ fail() { echo "FAIL: $*" >&2; err=1; }
 # 1) 셸 스크립트 문법 (빌드 단계, 설치 파일, 보조 스크립트)
 for f in livebuild/*.sh livebuild/*.sh.example scripts/*.sh dts/*.sh kernel/*.sh livebuild/files/gbgo-* livebuild/files/audio/*.sh; do
   [ -f "$f" ] || continue
-  case "$f" in *.service|*.timer|*.conf) continue ;; esac
+  case "$f" in *.service|*.timer|*.conf|*.xml) continue ;; esac
   case "$f" in */build-lib.sh) ;; *) head -1 "$f" | grep -q '^#!.*sh' || continue ;; esac
   sh -n "$f" 2>/dev/null || fail "sh -n $f"
 done
@@ -35,6 +35,30 @@ for f in livebuild/*.py tests/*.py analysis/*.py; do
   [ -f "$f" ] || continue
   "$PY" -c 'import ast, sys; ast.parse(open(sys.argv[1], "rb").read(), sys.argv[1])' "$f" 2>/dev/null || fail "py_compile $f"
 done
+
+# 4-b) gbgo-crd 전용 labwc 설정 정적 검사 (기본 키바인딩 자동 적재 및 원격 단축키 가로채기 방지)
+"$PY" -c '
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+xml_path = Path("livebuild/files/gbgo-crd-labwc.xml")
+root = ET.fromstring(xml_path.read_text(encoding="utf-8"))
+assert root.tag == "labwc_config", root.tag
+assert [e.tag for e in root] == ["keyboard", "libinput"]
+kb, li = root
+assert [e.tag for e in kb] == ["keybind"]
+bind = kb[0]
+assert bind.attrib == {"key": "C-A-S-q"}
+assert len(bind) == 1 and bind[0].tag == "action" and bind[0].attrib == {"name": "Exit"}
+assert [e.tag for e in li] == ["device"]
+dev = li[0]
+assert dev.attrib == {"category": "touchpad"}
+assert [(e.tag, (e.text or "").strip()) for e in dev] == [("tap", "yes"), ("naturalScroll", "yes")]
+crd = Path("livebuild/files/gbgo-crd").read_text(encoding="utf-8")
+desk = Path("livebuild/files/gbgo-desktop").read_text(encoding="utf-8")
+assert "labwc -c \"$CRD_LABWC_RC\"" in crd, "gbgo-crd must pass -c $CRD_LABWC_RC to labwc"
+assert "/usr/local/share/gbgo/labwc-crd.xml" in crd and "labwc-crd.xml" not in desk, "CRD config must stay isolated from gbgo-desktop"
+' || fail "gbgo-crd labwc config check"
 
 # 5) 회귀 시험. 서로 독립이라 동시에 돌리고 결과만 모은다.
 skipped=0

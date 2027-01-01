@@ -1,0 +1,19 @@
+<?xml version="1.0"?>
+<!-- gbgo-crd 전용 labwc 설정:
+     labwc 0.8.3은 keyboard-shortcuts-inhibit 프로토콜을 지원하지 않으므로,
+     <default />를 생략해 Alt+Tab·Alt+F4 등 기본 창 관리 단축키가 원격(CRD)으로 전달되게 한다.
+     <keyboard>에 <keybind>가 하나도 없으면 labwc가 기본 키바인딩을 자동 적재하므로
+     비상 종료용 단축키(Ctrl+Alt+Shift+Q) 하나만 명시한다. -->
+<labwc_config>
+  <keyboard>
+    <keybind key="C-A-S-q">
+      <action name="Exit" />
+    </keybind>
+  </keyboard>
+  <libinput>
+    <device category="touchpad">
+      <tap>yes</tap>
+      <naturalScroll>yes</naturalScroll>
+    </device>
+  </libinput>
+</labwc_config>
